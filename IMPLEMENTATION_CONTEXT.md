@@ -67,7 +67,8 @@ Source code and test results are always authoritative over notes in this file.
 - `src/ui/renderer.rs` — Rewrote to minimal 4-item Apple Notch (`Compact`) + dynamic per-tab 6-tab Control Center (`Expanded`) with collapsible Equalizer drawer, Screen Brightness slider (Mixer & EQ + Battery & Power), Wi-Fi inline password prompt, Hotspot connected clients, and `More ... Settings` buttons on every tab.
 - `src/ui/window.rs` — Enforced strict zero-hover on collapsed Notch, click-only toggle (Time/Date -> Calendar), `Escape` & outside-click close, strict `> 5px` top-edge multi-monitor drag with DPI handling & persistence, `RegisterPowerSettingNotification` (`WM_POWERBROADCAST`), `WM_TIMECHANGE`, lazy tab-scoped async workers, and unit tests.
 - `src/main.rs` — Updated `--dump-state` and `--preview-png` (`v6_*.png`) for v0.6.0.
-- `src/bin/setup.rs` — Updated v0.6.0 subtitle; rebuilt AFTER `nyxibel.exe` to embed v0.6.0 payload.
+- `src/installer.rs` — Added Desktop shortcut option, `installed_version()` reader, `InstallDate`, `URLInfoAbout`, and `Comments` metadata in `HKCU\...\Uninstall\Nyxibel` for native Windows 10 & 11 Apps & Features integration.
+- `src/bin/setup.rs` — Upgraded to 4-step general-public Windows 10/11 Setup Wizard: (1) Live Compatibility & Requirements Check (`OS build`, `x64`, `D3D11/WARP/WIC GPU`, `Disk & Zero-Admin`, `Hardware & Feature Readiness`, `Zero External Runtimes`), (2) Scrollable Privacy & Security Policy + MIT License with required acceptance checkbox, (3) Exact list of installed components/registry keys + Start Menu/Desktop/Startup/Launch options, (4) Progress & Quick Controls Guide; rebuilt AFTER `nyxibel.exe` (`1,307,648 bytes` / `1.25 MB`, 0 errors, 0 warnings).
 - `README.md` — Updated documentation for v0.6.0.
 - `IMPLEMENTATION_CONTEXT.md` — Persistent implementation record maintained across milestones.
 
@@ -84,8 +85,8 @@ Source code and test results are always authoritative over notes in this file.
 
 ## 6. Testing Status
 
-- **Release Build (`nyxibel.exe`):** `0 errors, 0 warnings` (`920,576 bytes` / `899 KB`).
-- **Release Build (`nyxibel-setup.exe`):** `0 errors, 0 warnings` (`1,253,888 bytes` / `1.20 MB`, embeds final `nyxibel.exe`).
+- **Release Build (`nyxibel.exe`):** `0 errors, 0 warnings` (`922,112 bytes` / `900 KB`).
+- **Release Build (`nyxibel-setup.exe`):** `0 errors, 0 warnings` (`1,307,648 bytes` / `1.25 MB`, embeds final `nyxibel.exe`).
 - **Unit Tests (`cargo test --bin nyxibel`):** `9 passed, 0 failed, 0 warnings` (`0.00s`).
 - **Live Hardware Diagnostics (`--dump-state` on Win11 Pro 25H2 Build 26200.9278):**
   - Regional Clock: `11:12:09 AM | Fri, 11 Dec | Friday, December 11, 2026`

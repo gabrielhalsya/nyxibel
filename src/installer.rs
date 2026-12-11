@@ -8,9 +8,10 @@ use windows::Win32::Foundation::{LPARAM, WPARAM};
 use windows::Win32::System::Com::{CoCreateInstance, IPersistFile, CLSCTX_INPROC_SERVER};
 use windows::Win32::System::Registry::{
     RegCloseKey, RegCreateKeyExW, RegDeleteTreeW, RegDeleteValueW, RegOpenKeyExW, RegQueryValueExW,
-    RegSetValueExW, HKEY, HKEY_CURRENT_USER, KEY_READ, KEY_SET_VALUE, KEY_WRITE, REG_DWORD,
-    REG_EXPAND_SZ, REG_OPTION_NON_VOLATILE, REG_SZ, REG_VALUE_TYPE,
+    RegSetValueExW, HKEY, HKEY_CURRENT_USER, KEY_QUERY_VALUE, KEY_READ, KEY_SET_VALUE, KEY_WRITE,
+    REG_DWORD, REG_EXPAND_SZ, REG_OPTION_NON_VOLATILE, REG_SZ, REG_VALUE_TYPE,
 };
+use windows::Win32::System::SystemInformation::GetLocalTime;
 use windows::Win32::UI::Shell::{IShellLinkW, ShellLink};
 use windows::Win32::UI::WindowsAndMessaging::{
     FindWindowW, PostMessageW, SendMessageTimeoutW, HWND_BROADCAST, SMTO_ABORTIFHUNG, WM_APP,
@@ -36,6 +37,26 @@ pub fn is_installed() -> bool {
     install_dir()
         .map(|d| d.join("nyxibel.exe").exists())
         .unwrap_or(false)
+}
+
+#[allow(dead_code)]
+pub fn installed_version() -> Option<String> {
+    unsafe {
+        let mut hkey = HKEY::default();
+        if RegOpenKeyExW(HKEY_CURRENT_USER, UNINSTALL_SUBKEY, 0, KEY_QUERY_VALUE, &mut hkey)
+            .is_err()
+        {
+            return None;
+        }
+        let v = reg_read_string(hkey, w!("DisplayVersion"));
+        let _ = RegCloseKey(hkey);
+        v.filter(|s| !s.trim().is_empty())
+    }
+}
+
+fn desktop_shortcut_path() -> Option<PathBuf> {
+    let profile = std::env::var_os("USERPROFILE")?;
+    Some(PathBuf::from(profile).join("Desktop").join("Nyxibel.lnk"))
 }
 
 fn start_menu_shortcut_path() -> Result<PathBuf, String> {
@@ -75,6 +96,7 @@ pub fn stop_running_instances() {
 pub fn install_payload_bytes(
     exe_bytes: &[u8],
     create_start_menu: bool,
+    create_desktop: bool,
     enable_autostart: bool,
     launch_after: bool,
 ) -> Result<PathBuf, String> {
@@ -112,6 +134,7 @@ pub fn install_payload_bytes(
         &target_dir,
         &target_exe,
         create_start_menu,
+        Some(create_desktop),
         Some(enable_autostart),
     )?;
 
@@ -152,7 +175,7 @@ pub fn install_user_level(launch_after: bool) -> Result<(), String> {
     } else {
         None
     };
-    finalize_registration(&target_dir, &target_exe, true, keep_autostart)?;
+    finalize_registration(&target_dir, &target_exe, true, None, keep_autostart)?;
 
     println!("[Nyxibel] Installed binary -> {}", target_exe.display());
     println!("[Nyxibel] Updated Start Menu shortcut, user PATH, and Windows Installed Apps (HKCU)");
@@ -170,6 +193,7 @@ fn finalize_registration(
     target_dir: &Path,
     target_exe: &Path,
     create_start_menu: bool,
+    create_desktop: Option<bool>,
     autostart_choice: Option<bool>,
 ) -> Result<(), String> {
     let dir_str = target_dir.to_string_lossy().to_string();
@@ -180,6 +204,14 @@ fn finalize_registration(
         create_shortcut(target_exe, target_dir, &lnk_path)?;
     } else if lnk_path.exists() {
         let _ = fs::remove_file(&lnk_path);
+    }
+
+    if let (Some(want_desk), Some(desk_lnk)) = (create_desktop, desktop_shortcut_path()) {
+        if want_desk {
+            let _ = create_shortcut(target_exe, target_dir, &desk_lnk);
+        } else if desk_lnk.exists() {
+            let _ = fs::remove_file(&desk_lnk);
+        }
     }
 
     let size_kb = fs::metadata(target_exe)
@@ -205,6 +237,11 @@ pub fn uninstall_user_level() -> Result<(), String> {
     if let Ok(lnk) = start_menu_shortcut_path() {
         if lnk.exists() {
             let _ = fs::remove_file(&lnk);
+        }
+    }
+    if let Some(desk_lnk) = desktop_shortcut_path() {
+        if desk_lnk.exists() {
+            let _ = fs::remove_file(&desk_lnk);
         }
     }
 
@@ -284,7 +321,7 @@ fn create_shortcut(target_exe: &Path, work_dir: &Path, lnk_path: &Path) -> Resul
 
         let exe_w = to_wide(&target_exe.to_string_lossy());
         let dir_w = to_wide(&work_dir.to_string_lossy());
-        let desc_w = to_wide("Nyxibel — Dynamic Island Audio, Equalizer & Bluetooth Controller");
+        let desc_w = to_wide("Nyxibel — Apple-Style Notch System Control Center (Windows 10 & 11)");
         let lnk_w = to_wide(&lnk_path.to_string_lossy());
 
         shell_link
@@ -321,10 +358,25 @@ fn register_hkcu_uninstall(install_dir: &Path, exe_path: &Path, size_kb: u32) ->
         .ok()
         .map_err(|e| format!("Failed creating HKCU Uninstall key: {}", e))?;
 
+        let st = GetLocalTime();
+        let install_date = format!("{:04}{:02}{:02}", st.wYear, st.wMonth, st.wDay);
         let uninstall_cmd = format!("\"{}\" --uninstall", exe_path.display());
         let _ = reg_set_string(hkey, w!("DisplayName"), "Nyxibel", REG_SZ);
         let _ = reg_set_string(hkey, w!("DisplayVersion"), env!("CARGO_PKG_VERSION"), REG_SZ);
         let _ = reg_set_string(hkey, w!("Publisher"), "Nyxibel", REG_SZ);
+        let _ = reg_set_string(hkey, w!("InstallDate"), &install_date, REG_SZ);
+        let _ = reg_set_string(
+            hkey,
+            w!("URLInfoAbout"),
+            "https://github.com/gabrielhalsya/nyxibel",
+            REG_SZ,
+        );
+        let _ = reg_set_string(
+            hkey,
+            w!("Comments"),
+            "Minimalist Native GPU Apple-Style Notch Control Center for Windows 10 & 11",
+            REG_SZ,
+        );
         let _ = reg_set_string(
             hkey,
             w!("InstallLocation"),

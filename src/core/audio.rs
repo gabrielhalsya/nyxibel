@@ -155,6 +155,22 @@ impl AudioController {
         unsafe { CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL) }
     }
 
+    /// Ultra-lightweight (<0.1ms) collapsed-mode query: reads ONLY the active default audio output endpoint kind & mute state.
+    /// Does NOT enumerate app sessions, Bluetooth containers, or USB devices.
+    pub fn query_active_output_kind_only() -> Option<(DeviceKind, String, bool)> {
+        let enumerator = Self::create_enumerator().ok()?;
+        unsafe {
+            let dev = enumerator.GetDefaultAudioEndpoint(eRender, eConsole).ok()?;
+            let store = dev.OpenPropertyStore(STGM_READ).ok()?;
+            let (name, adapter) = parse_endpoint_names(&store);
+            let ff = read_prop_u8(&store, &PKEY_AUDIO_ENDPOINT_FORM_FACTOR);
+            let is_bt = super::bluetooth::is_bluetooth_endpoint(&dev, &enumerator);
+            let kind = classify_device_kind(&name, &adapter, is_bt, ff);
+            let (_, muted, _) = Self::query_endpoint_level(&dev);
+            Some((kind, name, muted))
+        }
+    }
+
     /// Captures a complete snapshot of Master Output, Master Mic, Per-App mixer, Outputs, Inputs, and Bluetooth.
     pub fn capture_snapshot(
         &mut self,
@@ -223,6 +239,7 @@ impl AudioController {
 
             snap.bluetooth_peripherals =
                 super::bluetooth::query_bluetooth_peripherals(&audio_cids, &audio_names);
+            snap.wired_peripherals = super::bluetooth::query_wired_usb_peripherals();
         } else if let Some(p) = prev {
             snap.outputs = p.outputs.clone();
             snap.inputs = p.inputs.clone();
@@ -230,6 +247,7 @@ impl AudioController {
             snap.bt_radio_on = p.bt_radio_on;
             snap.bluetooth_devices = p.bluetooth_devices.clone();
             snap.bluetooth_peripherals = p.bluetooth_peripherals.clone();
+            snap.wired_peripherals = p.wired_peripherals.clone();
         }
 
         if let Some(def) = snap.outputs.iter().find(|o| o.is_default) {

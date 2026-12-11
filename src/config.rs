@@ -17,9 +17,11 @@ pub struct UserConfig {
     pub island_y: i32,
     pub pinned: bool,
     pub eq_enabled: bool,
+    pub eq_drawer_open: bool,
     pub eq_gains: [f32; 5],
     pub eq_preset: usize,
     pub eq_crash_guard: bool,
+    pub last_tab: u8,
 }
 
 impl Default for UserConfig {
@@ -29,9 +31,11 @@ impl Default for UserConfig {
             island_y: 0,
             pinned: false,
             eq_enabled: false,
+            eq_drawer_open: false,
             eq_gains: [0.0; 5],
             eq_preset: 0,
             eq_crash_guard: false,
+            last_tab: 1, // Default to Mixer & EQ tab
         }
     }
 }
@@ -69,6 +73,12 @@ impl UserConfig {
                     }
                     "pinned" => cfg.pinned = parse_bool(v, false),
                     "eq_enabled" => cfg.eq_enabled = parse_bool(v, false),
+                    "eq_drawer_open" => cfg.eq_drawer_open = parse_bool(v, false),
+                    "last_tab" => {
+                        if let Ok(t) = v.parse::<u8>() {
+                            cfg.last_tab = t.min(5);
+                        }
+                    }
                     "eq_preset" => {
                         if let Ok(idx) = v.parse::<usize>() {
                             cfg.eq_preset = idx;
@@ -110,6 +120,11 @@ impl UserConfig {
             "eq_enabled={}\n",
             if self.eq_enabled { 1 } else { 0 }
         ));
+        out.push_str(&format!(
+            "eq_drawer_open={}\n",
+            if self.eq_drawer_open { 1 } else { 0 }
+        ));
+        out.push_str(&format!("last_tab={}\n", self.last_tab.min(5)));
         out.push_str(&format!("eq_preset={}\n", self.eq_preset));
         out.push_str(&format!(
             "eq_gains={:.1},{:.1},{:.1},{:.1},{:.1}\n",

@@ -2,23 +2,16 @@ use windows::Win32::Graphics::Dwm::DwmGetColorizationColor;
 
 use super::d2d::ColorF;
 
-/// Minimalist Windows 11 Fluent / Flat-Material Notch design tokens (flush top bezel, zero AI-slop).
+/// Minimalist Windows 10/11 Fluent Apple-Style Notch design tokens (flush top bezel, zero AI-slop).
 pub struct FluentTheme {
     pub canvas_w: f32,
     pub canvas_h: f32,
     pub top_margin: f32,
     pub notch_ear_r: f32,
 
-    pub compact_w: f32,
     pub compact_h: f32,
     pub compact_radius: f32,
-
-    pub hover_w: f32,
-    pub hover_radius: f32,
-
-    pub long_w: f32,
-    pub long_h: f32,
-    pub long_radius: f32,
+    pub expanded_radius: f32,
 
     // Flat neutral Win11 Flyout surfaces
     pub surface_base: ColorF,
@@ -29,10 +22,13 @@ pub struct FluentTheme {
     pub border_inner: ColorF,
     pub border_outer: ColorF,
 
-    // Single flat Windows 11 Accent + neutral semantic tones
+    // Single flat Windows Accent + clean semantic tones
     pub accent: ColorF,
     pub accent_rgb: (u8, u8, u8),
     pub track_bg: ColorF,
+    pub success: ColorF,
+    pub success_rgb: (u8, u8, u8),
+    pub warning_rgb: (u8, u8, u8),
     pub danger: ColorF,
     pub danger_rgb: (u8, u8, u8),
 
@@ -45,39 +41,36 @@ impl Default for FluentTheme {
     fn default() -> Self {
         let accent_rgb = read_win11_accent_rgb().unwrap_or((96, 205, 255));
         Self {
-            canvas_w: 564.0,
-            canvas_h: 396.0,
-            top_margin: 0.0, // Flush to monitor top edge (true Notch!)
+            // Envelope large enough for every dynamic tab width/height without ever recreating the swapchain!
+            canvas_w: 584.0,
+            canvas_h: 534.0,
+            top_margin: 0.0, // Always flush to monitor top bezel (true Apple Notch!)
             notch_ear_r: 8.5,
 
-            compact_w: 268.0,
             compact_h: 30.0,
             compact_radius: 13.0,
+            expanded_radius: 18.0,
 
-            hover_w: 348.0,
-            hover_radius: 15.0,
-
-            long_w: 536.0,
-            long_h: 376.0,
-            long_radius: 18.0,
-
-            surface_base: rgba(24, 24, 24, 250),     // Crisp Notch matte #181818
-            surface_subtle: rgba(38, 38, 38, 242),   // #262626
-            surface_hover: rgba(52, 52, 52, 246),    // #343434
-            surface_selected: rgba(46, 46, 46, 250), // #2E2E2E
+            surface_base: rgba(20, 20, 22, 252),     // Crisp Apple-Notch matte charcoal #141416
+            surface_subtle: rgba(34, 34, 37, 244),   // #222225
+            surface_hover: rgba(48, 48, 52, 248),    // #303034
+            surface_selected: rgba(42, 42, 46, 250), // #2A2A2E
             divider: rgba(255, 255, 255, 16),
-            border_inner: rgba(255, 255, 255, 24),
-            border_outer: rgba(0, 0, 0, 150),
+            border_inner: rgba(255, 255, 255, 22),
+            border_outer: rgba(0, 0, 0, 160),
 
             accent: rgba(accent_rgb.0, accent_rgb.1, accent_rgb.2, 255),
             accent_rgb,
-            track_bg: rgba(70, 70, 70, 225),
+            track_bg: rgba(68, 68, 72, 228),
+            success: rgba(110, 212, 138, 255),
+            success_rgb: (110, 212, 138),
+            warning_rgb: (242, 196, 100),
             danger: rgba(255, 107, 107, 255),
             danger_rgb: (255, 107, 107),
 
-            text_primary: (244, 244, 244),
-            text_secondary: (172, 172, 172),
-            text_muted: (122, 122, 122),
+            text_primary: (245, 245, 247),
+            text_secondary: (172, 174, 180),
+            text_muted: (122, 124, 132),
         }
     }
 }

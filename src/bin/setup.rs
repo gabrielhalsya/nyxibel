@@ -436,7 +436,7 @@ fn render_setup_scene(
 
     canvas.draw_text("Nyxibel Setup", pad + 52.0, 20.0, 17.5, true, (245, 245, 245), 1.0);
     let sub = format!(
-        "v{}  ·  Native GPU Notch · Audio, EQ, BT, Calendar & System",
+        "v{}  ·  Apple-Style Notch Control Center (Win 10 & 11)",
         env!("CARGO_PKG_VERSION")
     );
     canvas.draw_text(&sub, pad + 52.0, 44.0, 11.2, false, (162, 162, 162), 1.0);

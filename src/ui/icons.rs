@@ -1,6 +1,6 @@
 use windows::Win32::Graphics::Direct2D::Common::{D2D1_BEZIER_SEGMENT, D2D_POINT_2F};
 
-use crate::core::{BtPeripheralKind, DeviceKind};
+use crate::core::{BtPeripheralKind, DeviceKind, WiredPeripheralKind};
 
 use super::d2d::{ColorF, PaintCanvas};
 use super::theme::{lerp_color, rgba, with_alpha};
@@ -284,22 +284,6 @@ pub fn draw_device_kind_icon(
     }
 }
 
-/// Minimalist diagonal expand arrows (`⤢`) icon for entering Long-Mode.
-pub fn draw_expand_icon(canvas: &PaintCanvas, cx: f32, cy: f32, s: f32, color: ColorF) {
-    let sw = (s * 0.18).max(1.2);
-    canvas.stroke_path((cx + s * 0.12, cy - s * 0.56), false, sw, color, |sink| unsafe {
-        sink.AddLine(D2D_POINT_2F { x: cx + s * 0.56, y: cy - s * 0.56 });
-        sink.AddLine(D2D_POINT_2F { x: cx + s * 0.56, y: cy - s * 0.12 });
-    });
-    canvas.draw_line(cx + s * 0.54, cy - s * 0.54, cx + s * 0.10, cy - s * 0.10, sw, color);
-
-    canvas.stroke_path((cx - s * 0.12, cy + s * 0.56), false, sw, color, |sink| unsafe {
-        sink.AddLine(D2D_POINT_2F { x: cx - s * 0.56, y: cy + s * 0.56 });
-        sink.AddLine(D2D_POINT_2F { x: cx - s * 0.56, y: cy + s * 0.12 });
-    });
-    canvas.draw_line(cx - s * 0.54, cy + s * 0.54, cx - s * 0.10, cy + s * 0.10, sw, color);
-}
-
 /// Minimalist horizontal collapse line (`−`) icon.
 pub fn draw_collapse_minus_icon(canvas: &PaintCanvas, cx: f32, cy: f32, s: f32, color: ColorF) {
     canvas.draw_line(cx - s * 0.54, cy, cx + s * 0.54, cy, (s * 0.20).max(1.3), color);
@@ -341,13 +325,199 @@ pub fn draw_battery_icon(
     let fw = (max_fw * (percent.min(100) as f32 / 100.0)).max(1.5);
     let fh = (bh - pad * 2.0).max(1.5);
     let bar_col = if saver_on {
-        rgba(116, 214, 140, (fill_color.a * 255.0) as u8)
-    } else if percent <= 18 && !charging {
+        rgba(110, 212, 138, (fill_color.a * 255.0) as u8)
+    } else if charging {
+        rgba(110, 212, 138, (fill_color.a * 255.0) as u8)
+    } else if percent <= 18 {
         rgba(255, 107, 107, (fill_color.a * 255.0) as u8)
     } else {
         fill_color
     };
     canvas.fill_rrect(bx + pad, by + pad, fw, fh, s * 0.10, bar_col);
+
+    // Subtle crisp lightning bolt overlay when actively charging
+    if charging {
+        let bolt_col = rgba(20, 20, 22, (color.a * 240.0) as u8);
+        canvas.stroke_path(
+            (bx + bw * 0.56, by + bh * 0.14),
+            false,
+            (s * 0.18).max(1.1),
+            bolt_col,
+            |sink| unsafe {
+                sink.AddLine(D2D_POINT_2F {
+                    x: bx + bw * 0.36,
+                    y: by + bh * 0.52,
+                });
+                sink.AddLine(D2D_POINT_2F {
+                    x: bx + bw * 0.54,
+                    y: by + bh * 0.52,
+                });
+                sink.AddLine(D2D_POINT_2F {
+                    x: bx + bw * 0.40,
+                    y: by + bh * 0.88,
+                });
+            },
+        );
+    }
+}
+
+/// Crisp Wi-Fi signal arcs icon (`signal_pct`: 0..=100; shows slash when `!enabled`).
+#[allow(clippy::too_many_arguments)]
+pub fn draw_wifi_icon(
+    canvas: &PaintCanvas,
+    cx: f32,
+    cy: f32,
+    s: f32,
+    signal_pct: u8,
+    enabled: bool,
+    active_col: ColorF,
+    dim_col: ColorF,
+) {
+    let sw = (s * 0.18).max(1.2);
+    let base_y = cy + s * 0.52;
+    let dot_col = if enabled && signal_pct > 0 {
+        active_col
+    } else {
+        dim_col
+    };
+    canvas.fill_circle(cx, base_y, (s * 0.17).max(1.1), dot_col);
+
+    let tiers: [(f32, u8); 3] = [(0.42, 20), (0.72, 50), (1.02, 78)];
+    for (r_frac, threshold) in tiers {
+        let col = if enabled && signal_pct >= threshold {
+            active_col
+        } else {
+            dim_col
+        };
+        let r = s * r_frac;
+        let dx = r * 0.72;
+        let y_end = base_y - r * 0.55;
+        let y_ctrl = base_y - r * 1.05;
+        canvas.stroke_path((cx - dx, y_end), false, sw, col, |sink| unsafe {
+            sink.AddBezier(&D2D1_BEZIER_SEGMENT {
+                point1: D2D_POINT_2F { x: cx - dx * 0.45, y: y_ctrl },
+                point2: D2D_POINT_2F { x: cx + dx * 0.45, y: y_ctrl },
+                point3: D2D_POINT_2F { x: cx + dx, y: y_end },
+            });
+        });
+    }
+
+    if !enabled {
+        canvas.draw_line(
+            cx - s * 0.68,
+            cy + s * 0.52,
+            cx + s * 0.68,
+            cy - s * 0.62,
+            (s * 0.19).max(1.3),
+            dim_col,
+        );
+    }
+}
+
+/// Minimalist padlock icon for secured Wi-Fi networks.
+pub fn draw_lock_icon(canvas: &PaintCanvas, cx: f32, cy: f32, s: f32, color: ColorF) {
+    let sw = (s * 0.20).max(1.1);
+    canvas.stroke_path(
+        (cx - s * 0.34, cy - s * 0.10),
+        false,
+        sw,
+        color,
+        |sink| unsafe {
+            sink.AddBezier(&D2D1_BEZIER_SEGMENT {
+                point1: D2D_POINT_2F { x: cx - s * 0.34, y: cy - s * 0.78 },
+                point2: D2D_POINT_2F { x: cx + s * 0.34, y: cy - s * 0.78 },
+                point3: D2D_POINT_2F { x: cx + s * 0.34, y: cy - s * 0.10 },
+            });
+        },
+    );
+    canvas.fill_rrect(
+        cx - s * 0.52,
+        cy - s * 0.12,
+        s * 1.04,
+        s * 0.78,
+        s * 0.18,
+        color,
+    );
+}
+
+/// Crisp Sun icon for Screen Brightness controls.
+pub fn draw_sun_icon(canvas: &PaintCanvas, cx: f32, cy: f32, s: f32, color: ColorF) {
+    let sw = (s * 0.17).max(1.15);
+    canvas.fill_circle(cx, cy, s * 0.36, color);
+    for i in 0..8 {
+        let ang = (i as f32) * std::f32::consts::FRAC_PI_4;
+        let (sin_a, cos_a) = ang.sin_cos();
+        canvas.draw_line(
+            cx + cos_a * s * 0.56,
+            cy + sin_a * s * 0.56,
+            cx + cos_a * s * 0.84,
+            cy + sin_a * s * 0.84,
+            sw,
+            color,
+        );
+    }
+}
+
+/// Vertical chevron (`down = true` -> `v`, `down = false` -> `^`) for collapsible EQ drawer.
+pub fn draw_chevron_vertical_icon(
+    canvas: &PaintCanvas,
+    cx: f32,
+    cy: f32,
+    s: f32,
+    down: bool,
+    color: ColorF,
+) {
+    let dir = if down { 1.0f32 } else { -1.0f32 };
+    let sw = (s * 0.22).max(1.3);
+    canvas.stroke_path(
+        (cx - s * 0.48, cy - dir * s * 0.24),
+        false,
+        sw,
+        color,
+        |sink| unsafe {
+            sink.AddLine(D2D_POINT_2F {
+                x: cx,
+                y: cy + dir * s * 0.28,
+            });
+            sink.AddLine(D2D_POINT_2F {
+                x: cx + s * 0.48,
+                y: cy - dir * s * 0.24,
+            });
+        },
+    );
+}
+
+/// Crisp USB plug / cable icon for Wired / Cable peripherals.
+pub fn draw_usb_icon(canvas: &PaintCanvas, cx: f32, cy: f32, s: f32, color: ColorF) {
+    let sw = (s * 0.17).max(1.2);
+    canvas.stroke_rrect(
+        cx - s * 0.36,
+        cy - s * 0.58,
+        s * 0.72,
+        s * 0.68,
+        s * 0.10,
+        sw,
+        color,
+    );
+    canvas.fill_rrect(cx - s * 0.24, cy + s * 0.10, s * 0.48, s * 0.34, s * 0.08, color);
+    canvas.draw_line(cx, cy + s * 0.44, cx, cy + s * 0.76, sw, color);
+}
+
+pub fn draw_wired_peripheral_icon(
+    canvas: &PaintCanvas,
+    kind: WiredPeripheralKind,
+    cx: f32,
+    cy: f32,
+    s: f32,
+    color: ColorF,
+) {
+    match kind {
+        WiredPeripheralKind::Mouse => draw_mouse_icon(canvas, cx, cy, s, color),
+        WiredPeripheralKind::Keyboard => draw_keyboard_icon(canvas, cx, cy, s, color),
+        WiredPeripheralKind::Gamepad | WiredPeripheralKind::UsbDevice => {
+            draw_usb_icon(canvas, cx, cy, s, color)
+        }
+    }
 }
 
 /// Minimalist Mobile Hotspot broadcast waves icon.

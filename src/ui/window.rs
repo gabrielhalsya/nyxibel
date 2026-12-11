@@ -45,9 +45,9 @@ use windows::Win32::Graphics::Dxgi::{
 };
 use windows::Win32::Graphics::Gdi::{
     CreateBitmap, CreateCompatibleDC, CreateDIBSection, CreateRectRgn, DeleteDC, DeleteObject,
-    GetDC, GetMonitorInfoW, MonitorFromWindow, ReleaseDC, SelectObject, SetWindowRgn, AC_SRC_ALPHA,
-    AC_SRC_OVER, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, BLENDFUNCTION, DIB_RGB_COLORS, HBITMAP, HDC,
-    HGDIOBJ, MONITORINFO, MONITOR_DEFAULTTONEAREST,
+    GetDC, GetMonitorInfoW, MonitorFromPoint, MonitorFromWindow, ReleaseDC, SelectObject,
+    SetWindowRgn, AC_SRC_ALPHA, AC_SRC_OVER, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, BLENDFUNCTION,
+    DIB_RGB_COLORS, HBITMAP, HDC, HGDIOBJ, MONITORINFO, MONITOR_DEFAULTTONEAREST,
 };
 use windows::Win32::Graphics::Imaging::{
     CLSID_WICImagingFactory, GUID_WICPixelFormat32bppPBGRA, IWICBitmap, IWICImagingFactory,
@@ -57,6 +57,9 @@ use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
 use windows::Win32::System::DataExchange::{CloseClipboard, GetClipboardData, OpenClipboard};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Memory::{GlobalLock, GlobalUnlock};
+use windows::Win32::System::Power::{
+    RegisterPowerSettingNotification, UnregisterPowerSettingNotification, HPOWERNOTIFY,
+};
 use windows::Win32::System::Threading::WaitForSingleObject;
 use windows::Win32::UI::HiDpi::GetDpiForSystem;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
@@ -75,14 +78,15 @@ use windows::Win32::UI::WindowsAndMessaging::{
     LoadCursorW, PostMessageW, PostQuitMessage, RegisterClassExW, RegisterWindowMessageW,
     SetCursor, SetForegroundWindow, SetTimer, SetWindowLongPtrW, SetWindowPos, ShowWindow,
     TrackPopupMenu, TranslateMessage, UpdateLayeredWindow, CS_DBLCLKS, CS_HREDRAW, CS_VREDRAW,
-    GWLP_USERDATA, GWL_EXSTYLE, HICON, HTCLIENT, HTTRANSPARENT, ICONINFO, IDC_ARROW, IDC_HAND,
-    MF_CHECKED, MF_SEPARATOR, MF_STRING, MF_UNCHECKED, MSG, SM_CXSCREEN, SM_CYSCREEN,
-    SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SW_SHOWNOACTIVATE,
-    SW_SHOWNORMAL, TPM_BOTTOMALIGN, TPM_LEFTALIGN, TPM_RETURNCMD, ULW_ALPHA, WM_APP, WM_CHAR,
-    WM_CLOSE, WM_DESTROY, WM_DISPLAYCHANGE, WM_HOTKEY, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP,
-    WM_MBUTTONDOWN, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCHITTEST, WM_RBUTTONDOWN, WM_RBUTTONUP,
-    WM_TIMER, WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP,
-    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    DEVICE_NOTIFY_WINDOW_HANDLE, GWLP_USERDATA, GWL_EXSTYLE, HICON, HTCLIENT, HTTRANSPARENT,
+    ICONINFO, IDC_ARROW, IDC_HAND, MF_CHECKED, MF_SEPARATOR, MF_STRING, MF_UNCHECKED, MSG,
+    SM_CXSCREEN, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
+    SW_SHOWNOACTIVATE, SW_SHOWNORMAL, TPM_BOTTOMALIGN, TPM_LEFTALIGN, TPM_RETURNCMD, ULW_ALPHA,
+    WM_APP, WM_CHAR, WM_CLOSE, WM_DESTROY, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_HOTKEY, WM_KEYDOWN,
+    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCHITTEST,
+    WM_POWERBROADCAST, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_TIMECHANGE, WM_TIMER, WNDCLASSEXW,
+    WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+    WS_POPUP,
 };
 
 use crate::config::{is_autostart_enabled, set_autostart_enabled, UserConfig};
@@ -91,12 +95,21 @@ use crate::core::bluetooth::{
     pair_new_bluetooth_device_worker, scan_nearby_unpaired_bt_devices,
     set_bluetooth_device_connected, set_bt_radio_enabled_worker,
 };
+use crate::core::brightness::{
+    query_brightness_snapshot, set_screen_brightness, BrightnessSnapshot,
+};
 use crate::core::equalizer::{unmute_all_sessions_recovery, EqController, EQ_PRESET_GAINS};
 use crate::core::policy_config::{set_default_input_device, set_default_output_device};
 use crate::core::system::{
     configure_hotspot_credentials_worker, next_month, prev_month, query_battery_snapshot,
     query_hotspot_snapshot_worker, set_hotspot_enabled_worker, set_power_mode,
-    toggle_battery_saver, BatterySnapshot, HotspotSnapshot, LocalClock,
+    toggle_battery_saver_verified, BatterySnapshot, HotspotSnapshot, LocalClock,
+    SaverToggleResult, GUID_ACDC_POWER_SOURCE, GUID_BATTERY_PERCENTAGE_REMAINING,
+    GUID_POWER_SAVING_STATUS,
+};
+use crate::core::wifi::{
+    connect_wifi_network_worker, disconnect_wifi_worker, query_wifi_snapshot_worker,
+    set_wifi_radio_enabled_worker, WifiSnapshot,
 };
 use crate::core::{BtConnectionState, DiscoveredBtDevice, SystemAudioSnapshot};
 pub use crate::installer::{WINDOW_CLASS_NAME, WM_QUIT_INSTANCE};
@@ -114,22 +127,43 @@ pub const WM_TOGGLE_FROM_SECOND_INSTANCE: u32 = WM_APP + 12;
 const WM_VSYNC_TICK: u32 = WM_APP + 14;
 
 const HOTKEY_ID_TOGGLE: i32 = 1;
+const HOTKEY_ID_ESC: i32 = 2;
 const TIMER_IDLE_POLL: usize = 2;
 
 const MENU_TOGGLE: usize = 1001;
 const MENU_PIN: usize = 1002;
 const MENU_EQ_TOGGLE: usize = 1003;
-const MENU_BATTERY_SAVER: usize = 1004;
 const MENU_AUTOSTART: usize = 1005;
 const MENU_RESET_POS: usize = 1006;
 const MENU_SOUND_SETTINGS: usize = 1007;
-const MENU_BT_SETTINGS: usize = 1008;
-const MENU_QUIT: usize = 1009;
+const MENU_WIFI_SETTINGS: usize = 1008;
+const MENU_BT_SETTINGS: usize = 1009;
+const MENU_QUIT: usize = 1010;
 
 const HR_D2DERR_RECREATE_TARGET: HRESULT = HRESULT(0x8899_000Cu32 as i32);
 const HR_DXGI_ERROR_DEVICE_REMOVED: HRESULT = HRESULT(0x887A_0005u32 as i32);
 const HR_DXGI_ERROR_DEVICE_RESET: HRESULT = HRESULT(0x887A_0007u32 as i32);
 const CF_UNICODETEXT_FMT: u32 = 13;
+
+/// Strict 5px drag threshold per specification: `> 5px` is drag, `<= 5px` is click.
+#[inline]
+pub fn exceeds_drag_threshold(dx: i32, dy: i32) -> bool {
+    dx.abs() > 5 || dy.abs() > 5
+}
+
+/// Clamps window horizontal coordinate `x` so the centered Notch/Control Center stays strictly inside `[mon_left, mon_right]`.
+pub fn clamp_notch_x_to_monitor(
+    desired_x: i32,
+    canvas_phys_w: i32,
+    active_panel_phys_w: i32,
+    mon_left: i32,
+    mon_right: i32,
+) -> i32 {
+    let inset = ((canvas_phys_w - active_panel_phys_w) / 2).max(0);
+    let min_x = mon_left - inset;
+    let max_x = (mon_right - active_panel_phys_w - inset).max(min_x);
+    desired_x.clamp(min_x, max_x)
+}
 
 struct VsyncPacer {
     active: Arc<(Mutex<bool>, Condvar)>,
@@ -577,33 +611,45 @@ impl PresentBackend {
 }
 
 #[derive(Clone, Debug)]
+enum ClickActionAfterDrag {
+    None,
+    TogglePanel,
+    OpenCalendarTab,
+    CollapsePanel,
+}
+
+#[derive(Clone, Debug)]
 enum DragTarget {
     MasterOutput(LogicalRect),
     MasterMic(LogicalRect),
     App { key: String, track: LogicalRect },
     EqBand { band: usize, track: LogicalRect },
-    MoveIsland {
+    Brightness(LogicalRect),
+    MoveNotch {
         start_screen_x: i32,
         start_screen_y: i32,
         orig_win_x: i32,
-        orig_win_y: i32,
-        expand_on_click: bool,
+        click_action: ClickActionAfterDrag,
         right_button: bool,
         did_drag: bool,
     },
 }
 
 enum WorkerEvent {
+    // Wi-Fi
+    WifiQueried { gen: u64, snap: WifiSnapshot },
+    WifiOpDone { gen: u64, res: Result<WifiSnapshot, String> },
+    // Bluetooth
     BtDeviceDone(String),
     BtRadioDone,
     BtScanUpdate(Vec<DiscoveredBtDevice>),
     BtScanDone,
-    BtPairDone {
-        id: String,
-        result: Result<String, String>,
-    },
-    HotspotQueried(HotspotSnapshot),
+    BtPairDone { id: String, result: Result<String, String> },
+    // Hotspot
+    HotspotQueried { gen: u64, snap: HotspotSnapshot },
     HotspotOpDone(Result<HotspotSnapshot, String>),
+    // Battery Saver (verified off-UI thread so 160ms verify sleep never blocks UI!)
+    BatterySaverDone(SaverToggleResult),
 }
 
 struct AppShell {
@@ -618,16 +664,27 @@ struct AppShell {
     renderer: IslandRenderer,
     backend: PresentBackend,
     last_rgn_rect: Option<(i32, i32, i32, i32)>,
+    power_notifies: Vec<HPOWERNOTIFY>,
 
-    // Audio, Equalizer, Calendar, Battery & Hotspot state
+    // Core subsystems
     audio: AudioController,
     eq: EqController,
     snapshot: SystemAudioSnapshot,
+    wifi: WifiSnapshot,
+    wifi_req_gen: u64,
+    wifi_last_scan: Option<Instant>,
+    wifi_selected_ssid: Option<String>,
+    wifi_pass_input: String,
+    wifi_show_pass: bool,
+    wifi_connect_cancel: Arc<AtomicBool>,
     clock: LocalClock,
     cal_view_year: i32,
     cal_view_month: u32,
     battery: BatterySnapshot,
+    brightness: BrightnessSnapshot,
     hotspot: HotspotSnapshot,
+    hotspot_req_gen: u64,
+    hotspot_last_query: Option<Instant>,
     hotspot_ssid_input: String,
     hotspot_pass_input: String,
     hotspot_show_pass: bool,
@@ -635,34 +692,34 @@ struct AppShell {
     caret_visible: bool,
     layout: FrameLayout,
 
-    // 3-stage Notch animated state
+    // 2-stage Apple Notch animated state (Compact <-> Expanded)
     stage: IslandStage,
+    esc_hotkey_registered: bool,
     cur_w: f32,
     cur_h: f32,
     cur_r: f32,
     cur_opacity: f32,
     compact_alpha: f32,
-    hover_alpha: f32,
-    long_alpha: f32,
+    expanded_alpha: f32,
     tab_indicator_pos: f32,
     switch_anims: HashMap<String, f32>,
     fg_fullscreen_or_maximized: bool,
     last_tick: Instant,
     last_device_refresh: Instant,
     last_audio_poll: Instant,
+    last_compact_audio_check: Instant,
+    last_battery_fallback_poll: Instant,
+    prev_outside_click_down: bool,
 
-    // Interaction state
+    // Interaction state (ZERO hover expansion!)
     active_tab: ActiveTab,
     scroll_offset: usize,
     mouse_logical: Option<(f32, f32)>,
     tracking_mouse_leave: bool,
-    mouse_entered_expanded: bool,
     stage_changed_at: Instant,
-    hover_enter_at: Option<Instant>,
-    outside_since: Option<Instant>,
     dragging: Option<DragTarget>,
 
-    // Async Bluetooth & Hotspot worker channel
+    // Async worker channel
     pending_bt: HashMap<String, BtConnectionState>,
     bt_radio_busy: bool,
     bt_scanning: bool,
@@ -679,7 +736,7 @@ struct AppShell {
 impl AppShell {
     unsafe fn new(
         hwnd: HWND,
-        renderer: IslandRenderer,
+        mut renderer: IslandRenderer,
         mut config: UserConfig,
         win_x: i32,
         win_y: i32,
@@ -702,18 +759,27 @@ impl AppShell {
 
         let (worker_tx, worker_rx) = channel();
         let pending_bt = HashMap::new();
-        let mut audio = AudioController::new();
-        let eq_vols = eq.eq_user_volumes_snapshot();
-        let snapshot = audio.capture_snapshot(true, None, &pending_bt, false, &eq_vols);
+        let audio = AudioController::new();
+
+        // Lightweight startup snapshot ONLY for collapsed Apple Notch (NO Wi-Fi/BT/Hotspot scanning!)
+        let mut snapshot = SystemAudioSnapshot::default();
+        if let Some((kind, name, muted)) = AudioController::query_active_output_kind_only() {
+            snapshot.active_output_kind = kind;
+            snapshot.active_output_name = name;
+            snapshot.master_muted = muted;
+        }
 
         let clock = LocalClock::now();
-        let battery = query_battery_snapshot();
+        let battery = query_battery_snapshot(false);
+        let brightness = BrightnessSnapshot::default();
+        let wifi = WifiSnapshot::default();
         let hotspot = HotspotSnapshot::default();
+        let active_tab = ActiveTab::from_index(config.last_tab);
 
         let fg_fs = is_foreground_fullscreen_or_maximized(hwnd);
-        let init_opacity = if fg_fs { 0.42 } else { 0.97 };
+        let init_opacity = if fg_fs { 0.56 } else { 0.98 };
 
-        let cur_w = renderer.theme.compact_w;
+        let cur_w = renderer.compact_target_width(&clock, battery.has_battery);
         let cur_h = renderer.theme.compact_h;
         let cur_r = renderer.theme.compact_radius;
 
@@ -721,6 +787,7 @@ impl AppShell {
         seed_switch_anims(
             &mut switch_anims,
             &snapshot,
+            wifi.radio_on,
             config.eq_enabled,
             battery.saver_on,
             hotspot.is_on,
@@ -730,6 +797,22 @@ impl AppShell {
         let taskbar_created_msg = RegisterWindowMessageW(w!("TaskbarCreated"));
         let autostart_enabled = is_autostart_enabled();
         let vsync = VsyncPacer::new(hwnd, backend.waitable_handle());
+
+        // Event-driven OS power/battery notifications (zero aggressive polling!)
+        let mut power_notifies = Vec::new();
+        for guid in [
+            GUID_POWER_SAVING_STATUS,
+            GUID_ACDC_POWER_SOURCE,
+            GUID_BATTERY_PERCENTAGE_REMAINING,
+        ] {
+            if let Ok(h) = RegisterPowerSettingNotification(
+                HANDLE(hwnd.0),
+                &guid,
+                DEVICE_NOTIFY_WINDOW_HANDLE,
+            ) {
+                power_notifies.push(h);
+            }
+        }
 
         let mut shell = Self {
             hwnd,
@@ -741,14 +824,25 @@ impl AppShell {
             renderer,
             backend,
             last_rgn_rect: None,
+            power_notifies,
             audio,
             eq,
             snapshot,
+            wifi,
+            wifi_req_gen: 0,
+            wifi_last_scan: None,
+            wifi_selected_ssid: None,
+            wifi_pass_input: String::new(),
+            wifi_show_pass: false,
+            wifi_connect_cancel: Arc::new(AtomicBool::new(false)),
             clock,
             cal_view_year: clock.year,
             cal_view_month: clock.month,
             battery,
+            brightness,
             hotspot,
+            hotspot_req_gen: 0,
+            hotspot_last_query: None,
             hotspot_ssid_input: String::new(),
             hotspot_pass_input: String::new(),
             hotspot_show_pass: false,
@@ -756,27 +850,27 @@ impl AppShell {
             caret_visible: true,
             layout: FrameLayout::default(),
             stage: IslandStage::Compact,
+            esc_hotkey_registered: false,
             cur_w,
             cur_h,
             cur_r,
             cur_opacity: init_opacity,
             compact_alpha: 1.0,
-            hover_alpha: 0.0,
-            long_alpha: 0.0,
-            tab_indicator_pos: 0.0,
+            expanded_alpha: 0.0,
+            tab_indicator_pos: active_tab.index() as f32,
             switch_anims,
             fg_fullscreen_or_maximized: fg_fs,
             last_tick: Instant::now(),
-            last_device_refresh: Instant::now(),
-            last_audio_poll: Instant::now(),
-            active_tab: ActiveTab::Mixer,
+            last_device_refresh: Instant::now() - Duration::from_secs(10),
+            last_audio_poll: Instant::now() - Duration::from_secs(10),
+            last_compact_audio_check: Instant::now(),
+            last_battery_fallback_poll: Instant::now(),
+            prev_outside_click_down: false,
+            active_tab,
             scroll_offset: 0,
             mouse_logical: None,
             tracking_mouse_leave: false,
-            mouse_entered_expanded: false,
             stage_changed_at: Instant::now(),
-            hover_enter_at: None,
-            outside_since: None,
             dragging: None,
             pending_bt,
             bt_radio_busy: false,
@@ -791,7 +885,6 @@ impl AppShell {
 
         let init_rect = shell.renderer.island_rect_for(cur_w, cur_h);
         shell.apply_hit_region(&init_rect);
-        shell.spawn_hotspot_query();
         Ok(shell)
     }
 
@@ -803,7 +896,7 @@ impl AppShell {
         let (phys_w, phys_h) = self.renderer.physical_size();
         let ear_pad = self.renderer.theme.notch_ear_r + 4.0;
         let l = (((logical_rect.x - ear_pad) * s).floor() as i32).clamp(0, phys_w);
-        let t = (((logical_rect.y) * s).floor() as i32).clamp(0, phys_h);
+        let t = ((logical_rect.y * s).floor() as i32).clamp(0, phys_h);
         let r = (((logical_rect.x + logical_rect.w + ear_pad) * s).ceil() as i32).clamp(0, phys_w);
         let b = (((logical_rect.y + logical_rect.h + 5.0) * s).ceil() as i32).clamp(0, phys_h);
         let next = (l, t, r, b);
@@ -822,7 +915,21 @@ impl AppShell {
         }
     }
 
-    /// Toggles keyboard activation safely: only removes `WS_EX_NOACTIVATE` while actively typing in Hotspot fields!
+    fn set_esc_hotkey(&mut self, enable: bool) {
+        if self.esc_hotkey_registered == enable {
+            return;
+        }
+        unsafe {
+            if enable {
+                let _ = RegisterHotKey(self.hwnd, HOTKEY_ID_ESC, MOD_NOREPEAT, 0x1B); // VK_ESCAPE
+            } else {
+                let _ = UnregisterHotKey(self.hwnd, HOTKEY_ID_ESC);
+            }
+        }
+        self.esc_hotkey_registered = enable;
+    }
+
+    /// Toggles keyboard activation safely ONLY while actively typing in Wi-Fi / Hotspot input fields.
     fn set_text_focus(&mut self, next: TextFieldFocus) {
         if self.text_focus == next {
             return;
@@ -855,28 +962,42 @@ impl AppShell {
         self.vsync.set_active(true);
     }
 
-    fn target_geometry(&self) -> (f32, f32, f32) {
-        let t = &self.renderer.theme;
+    fn target_geometry(&mut self) -> (f32, f32, f32) {
         match self.stage {
-            IslandStage::Compact => (t.compact_w, t.compact_h, t.compact_radius),
-            IslandStage::HoverMixer => (
-                t.hover_w,
-                self.renderer.hover_target_height(self.snapshot.apps.len()),
-                t.hover_radius,
-            ),
-            IslandStage::LongFull => (t.long_w, t.long_h, t.long_radius),
+            IslandStage::Compact => {
+                let cw = self
+                    .renderer
+                    .compact_target_width(&self.clock, self.battery.has_battery);
+                (
+                    cw,
+                    self.renderer.theme.compact_h,
+                    self.renderer.theme.compact_radius,
+                )
+            }
+            IslandStage::Expanded => {
+                let (ew, eh) = self.renderer.expanded_target_size(
+                    self.active_tab,
+                    &self.snapshot,
+                    &self.wifi,
+                    self.wifi_selected_ssid.is_some(),
+                    self.config.eq_drawer_open,
+                    &self.hotspot,
+                    &self.battery,
+                    &self.brightness,
+                );
+                (ew, eh, self.renderer.theme.expanded_radius)
+            }
         }
     }
 
     fn target_opacity(&self) -> f32 {
         if self.stage == IslandStage::Compact
-            && self.mouse_logical.is_none()
             && self.dragging.is_none()
             && self.fg_fullscreen_or_maximized
         {
-            0.42
+            0.56
         } else {
-            0.97
+            0.98
         }
     }
 
@@ -884,60 +1005,179 @@ impl AppShell {
         self.renderer.island_rect_for(self.cur_w, self.cur_h)
     }
 
-    fn set_stage(&mut self, next: IslandStage, from_pointer: bool) {
+    /// Ensures the current monitor bounds always contain the active Notch / Expanded panel cleanly.
+    fn clamp_to_current_monitor(&mut self, active_logical_w: f32) {
+        let (phys_w, _) = self.renderer.physical_size();
+        let panel_phys_w = ((active_logical_w + self.renderer.theme.notch_ear_r * 2.0)
+            * self.renderer.scale)
+            .ceil() as i32;
+        let center_pt = POINT {
+            x: self.win_x + phys_w / 2,
+            y: self.win_y + 10,
+        };
+        unsafe {
+            let hmon = MonitorFromPoint(center_pt, MONITOR_DEFAULTTONEAREST);
+            let mut mi: MONITORINFO = zeroed();
+            mi.cbSize = size_of::<MONITORINFO>() as u32;
+            if GetMonitorInfoW(hmon, &mut mi).as_bool() {
+                let nx = clamp_notch_x_to_monitor(
+                    self.win_x,
+                    phys_w,
+                    panel_phys_w,
+                    mi.rcMonitor.left,
+                    mi.rcMonitor.right,
+                );
+                let ny = mi.rcMonitor.top; // Always Apple-Notch flush to top bezel!
+                if nx != self.win_x || ny != self.win_y {
+                    self.move_window_to(nx, ny);
+                }
+            }
+        }
+    }
+
+    /// Triggers lazy, tab-scoped asynchronous data loading ONLY for the active tab (Section 13).
+    fn load_active_tab_data(&mut self, force: bool) {
+        match self.active_tab {
+            ActiveTab::Wifi => {
+                let stale = self
+                    .wifi_last_scan
+                    .is_none_or(|t| t.elapsed() >= Duration::from_secs(8));
+                if force || stale {
+                    self.spawn_wifi_query(true);
+                }
+            }
+            ActiveTab::MixerEq => {
+                self.refresh_snapshot(false);
+                if self.snapshot.outputs.is_empty() {
+                    self.refresh_snapshot(true);
+                }
+                self.brightness = query_brightness_snapshot();
+            }
+            ActiveTab::DevicesBluetooth => {
+                self.refresh_snapshot(true);
+            }
+            ActiveTab::Hotspot => {
+                let stale = self
+                    .hotspot_last_query
+                    .is_none_or(|t| t.elapsed() >= Duration::from_secs(4));
+                if force || stale {
+                    self.spawn_hotspot_query();
+                }
+            }
+            ActiveTab::Calendar => {
+                self.clock = LocalClock::now();
+                self.cal_view_year = self.clock.year;
+                self.cal_view_month = self.clock.month;
+            }
+            ActiveTab::BatteryPower => {
+                let prev_note = self.battery.saver_note.clone();
+                self.battery = query_battery_snapshot(true);
+                self.battery.saver_note = prev_note;
+                self.brightness = query_brightness_snapshot();
+            }
+        }
+    }
+
+    fn set_stage(&mut self, next: IslandStage) {
         if self.stage == next {
             return;
         }
-        if next != IslandStage::LongFull {
+        if next == IslandStage::Compact {
             self.set_text_focus(TextFieldFocus::None);
-        }
-        let prev = self.stage;
-        self.stage = next;
-        self.stage_changed_at = Instant::now();
-        self.hover_enter_at = None;
-        self.outside_since = None;
-
-        if next == IslandStage::LongFull {
-            self.scroll_offset = 0;
-            self.clock = LocalClock::now();
-            self.battery = query_battery_snapshot();
-            self.mouse_entered_expanded = from_pointer
-                || self.mouse_logical.is_some_and(|(mx, my)| {
-                    let (tw, th, _) = self.target_geometry();
-                    self.renderer.island_rect_for(tw, th).contains(mx, my)
-                });
-            self.refresh_snapshot(true);
-            if self.active_tab == ActiveTab::System {
-                self.spawn_hotspot_query();
+            self.set_esc_hotkey(false);
+            self.clear_wifi_password_state();
+            if self.bt_scanning {
+                self.bt_scan_stop.store(true, Ordering::Relaxed);
+                self.bt_scanning = false;
             }
-        } else if next == IslandStage::HoverMixer {
-            self.clock = LocalClock::now();
-            self.refresh_snapshot(false);
-        } else {
-            self.mouse_entered_expanded = false;
+            self.mouse_logical = None;
             self.dragging = None;
         }
 
-        let (tw, th, _) = self.target_geometry();
-        let grew = matches!(
-            (prev, next),
-            (IslandStage::Compact, IslandStage::HoverMixer | IslandStage::LongFull)
-                | (IslandStage::HoverMixer, IslandStage::LongFull)
-        );
-        if grew {
+        self.stage = next;
+        self.stage_changed_at = Instant::now();
+        self.prev_outside_click_down = false;
+
+        if next == IslandStage::Expanded {
+            self.scroll_offset = 0;
+            self.clock = LocalClock::now();
+            self.set_esc_hotkey(true);
+            self.load_active_tab_data(false);
+            let (tw, th, _) = self.target_geometry();
+            self.clamp_to_current_monitor(tw);
             let target_rect = self.renderer.island_rect_for(tw, th);
             self.apply_hit_region(&target_rect);
+        } else {
+            // Restore saved X anchor cleanly if it was temporarily nudged for wide expanded tab
+            if let Some(saved_x) = self.config.island_x {
+                let (tw, _, _) = self.target_geometry();
+                let (phys_w, _) = self.renderer.physical_size();
+                let panel_w = ((tw + self.renderer.theme.notch_ear_r * 2.0) * self.renderer.scale)
+                    .ceil() as i32;
+                let center_pt = POINT {
+                    x: saved_x + phys_w / 2,
+                    y: self.win_y + 10,
+                };
+                unsafe {
+                    let hmon = MonitorFromPoint(center_pt, MONITOR_DEFAULTTONEAREST);
+                    let mut mi: MONITORINFO = zeroed();
+                    mi.cbSize = size_of::<MONITORINFO>() as u32;
+                    if GetMonitorInfoW(hmon, &mut mi).as_bool() {
+                        let nx = clamp_notch_x_to_monitor(
+                            saved_x,
+                            phys_w,
+                            panel_w,
+                            mi.rcMonitor.left,
+                            mi.rcMonitor.right,
+                        );
+                        self.move_window_to(nx, mi.rcMonitor.top);
+                    }
+                }
+            }
         }
 
         self.wake_vsync();
     }
 
-    fn toggle_long_mode(&mut self) {
-        if self.stage == IslandStage::LongFull {
-            self.set_stage(IslandStage::Compact, false);
-        } else {
-            self.set_stage(IslandStage::LongFull, false);
+    fn select_tab(&mut self, tab: ActiveTab) {
+        if self.active_tab != tab {
+            self.set_text_focus(TextFieldFocus::None);
+            self.clear_wifi_password_state();
+            if self.active_tab == ActiveTab::DevicesBluetooth && self.bt_scanning {
+                self.bt_scan_stop.store(true, Ordering::Relaxed);
+                self.bt_scanning = false;
+            }
+            self.active_tab = tab;
+            self.scroll_offset = 0;
+            self.config.last_tab = tab.index() as u8;
+            self.config.save();
         }
+        self.load_active_tab_data(false);
+        let (tw, th, _) = self.target_geometry();
+        self.clamp_to_current_monitor(tw);
+        let target_rect = self.renderer.island_rect_for(tw, th);
+        self.apply_hit_region(&target_rect);
+        self.wake_vsync();
+    }
+
+    fn toggle_expanded(&mut self) {
+        if self.stage == IslandStage::Expanded {
+            self.set_stage(IslandStage::Compact);
+        } else {
+            self.set_stage(IslandStage::Expanded);
+        }
+    }
+
+    fn clear_wifi_password_state(&mut self) {
+        self.wifi_selected_ssid = None;
+        // Zeroize transient password characters in memory
+        unsafe {
+            for b in self.wifi_pass_input.as_bytes_mut() {
+                std::ptr::write_volatile(b, 0);
+            }
+        }
+        self.wifi_pass_input.clear();
+        self.wifi_show_pass = false;
     }
 
     fn refresh_snapshot(&mut self, include_devices_and_bt: bool) {
@@ -953,11 +1193,6 @@ impl AppShell {
             self.bt_radio_busy,
             &eq_vols,
         );
-        if self.stage == IslandStage::HoverMixer {
-            let (tw, th, _) = self.target_geometry();
-            let rect = self.renderer.island_rect_for(tw, th);
-            self.apply_hit_region(&rect);
-        }
     }
 
     fn recreate_backend_after_device_loss(&mut self) {
@@ -979,6 +1214,33 @@ impl AppShell {
         }
     }
 
+    fn handle_dpi_change(&mut self, new_dpi: u32) {
+        if new_dpi == 0 {
+            return;
+        }
+        let new_scale = new_dpi as f32 / 96.0;
+        if (new_scale - self.renderer.scale).abs() < 0.01 {
+            return;
+        }
+        self.renderer.scale = new_scale;
+        let (phys_w, phys_h) = self.renderer.physical_size();
+        unsafe {
+            let _ = SetWindowPos(
+                self.hwnd,
+                None,
+                self.win_x,
+                self.win_y,
+                phys_w,
+                phys_h,
+                SWP_NOZORDER | SWP_NOACTIVATE,
+            );
+        }
+        self.recreate_backend_after_device_loss();
+        let (tw, _, _) = self.target_geometry();
+        self.clamp_to_current_monitor(tw);
+        self.render_and_present();
+    }
+
     fn render_and_present(&mut self) {
         let state = RenderState {
             stage: self.stage,
@@ -987,13 +1249,21 @@ impl AppShell {
             cur_r: self.cur_r,
             opacity: self.cur_opacity,
             compact_alpha: self.compact_alpha,
-            hover_alpha: self.hover_alpha,
-            long_alpha: self.long_alpha,
+            expanded_alpha: self.expanded_alpha,
             tab_indicator_pos: self.tab_indicator_pos,
             pinned: self.config.pinned,
             active_tab: self.active_tab,
             scroll_offset: self.scroll_offset,
-            mouse_logical: self.mouse_logical,
+            mouse_logical: if self.stage == IslandStage::Expanded {
+                self.mouse_logical
+            } else {
+                None
+            },
+            wifi: &self.wifi,
+            wifi_selected_ssid: self.wifi_selected_ssid.as_deref(),
+            wifi_pass_input: &self.wifi_pass_input,
+            wifi_show_pass: self.wifi_show_pass,
+            eq_drawer_open: self.config.eq_drawer_open,
             eq_enabled: self.config.eq_enabled,
             eq_unsupported_os: self.eq.is_loopback_unsupported(),
             eq_active_streams: self.eq.active_stream_count(),
@@ -1001,14 +1271,15 @@ impl AppShell {
             eq_preset: self.config.eq_preset,
             bt_scanning: self.bt_scanning,
             discovered_bt: &self.discovered_bt,
-            clock: self.clock,
-            cal_view_year: self.cal_view_year,
-            cal_view_month: self.cal_view_month,
-            battery: &self.battery,
             hotspot: &self.hotspot,
             hotspot_ssid_input: &self.hotspot_ssid_input,
             hotspot_pass_input: &self.hotspot_pass_input,
             hotspot_show_pass: self.hotspot_show_pass,
+            clock: self.clock,
+            cal_view_year: self.cal_view_year,
+            cal_view_month: self.cal_view_month,
+            battery: &self.battery,
+            brightness: &self.brightness,
             text_focus: self.text_focus,
             caret_visible: self.caret_visible,
             switch_anims: &self.switch_anims,
@@ -1118,94 +1389,68 @@ impl AppShell {
         }
     }
 
+    fn check_outside_click_close(&mut self) {
+        if self.stage != IslandStage::Expanded
+            || self.config.pinned
+            || self.dragging.is_some()
+            || self.stage_changed_at.elapsed() < Duration::from_millis(220)
+        {
+            self.prev_outside_click_down = false;
+            return;
+        }
+        let down = unsafe {
+            ((GetAsyncKeyState(0x01) as u16 & 0x8000) != 0)
+                || ((GetAsyncKeyState(0x02) as u16 & 0x8000) != 0)
+        };
+        if down && !self.prev_outside_click_down {
+            let mut pt = POINT::default();
+            if unsafe { GetCursorPos(&mut pt).is_ok() } {
+                let lx = (pt.x - self.win_x) as f32 / self.renderer.scale;
+                let ly = (pt.y - self.win_y) as f32 / self.renderer.scale;
+                let mut r = self.current_island_rect();
+                let ear = self.renderer.theme.notch_ear_r;
+                r.x -= ear;
+                r.w += ear * 2.0;
+                if !r.contains(lx, ly) {
+                    self.set_stage(IslandStage::Compact);
+                }
+            }
+        }
+        self.prev_outside_click_down = down;
+    }
+
     fn on_vsync_tick(&mut self) {
         self.vsync.ack_tick();
 
         let now = Instant::now();
-        let dt = now.duration_since(self.last_tick).as_secs_f32().clamp(0.001, 0.05);
+        let dt = now
+            .duration_since(self.last_tick)
+            .as_secs_f32()
+            .clamp(0.001, 0.05);
         self.last_tick = now;
 
-        // 1. Delayed hover promotion (Compact Notch -> Hover Quick-Notch after 75ms)
-        if self.stage == IslandStage::Compact && self.dragging.is_none() {
-            if let Some(entered) = self.hover_enter_at {
-                if entered.elapsed() >= Duration::from_millis(75) {
-                    if self
-                        .mouse_logical
-                        .is_some_and(|(mx, my)| self.current_island_rect().contains(mx, my))
-                    {
-                        self.set_stage(IslandStage::HoverMixer, true);
-                    } else {
-                        self.hover_enter_at = None;
-                    }
-                }
-            }
-        }
+        // 1. Click-outside dismissal (NEVER hover-triggered!)
+        self.check_outside_click_close();
 
-        // 2. Grace collapse (never auto-collapse while user is typing in Hotspot fields!)
-        if self.dragging.is_none() && self.text_focus == TextFieldFocus::None {
-            match self.stage {
-                IslandStage::HoverMixer => {
-                    if let Some(since) = self.outside_since {
-                        if since.elapsed() >= Duration::from_millis(180) {
-                            self.set_stage(IslandStage::Compact, false);
-                        }
-                    }
-                }
-                IslandStage::LongFull if !self.config.pinned => {
-                    if self.mouse_entered_expanded {
-                        if let Some(since) = self.outside_since {
-                            if since.elapsed() >= Duration::from_millis(300) {
-                                self.set_stage(IslandStage::Compact, false);
-                            }
-                        }
-                    } else if self.stage_changed_at.elapsed() >= Duration::from_millis(350) {
-                        let l_down = unsafe { (GetAsyncKeyState(0x01) as u16 & 0x8000) != 0 };
-                        let r_down = unsafe { (GetAsyncKeyState(0x02) as u16 & 0x8000) != 0 };
-                        if l_down || r_down {
-                            let mut pt = POINT::default();
-                            if unsafe { GetCursorPos(&mut pt).is_ok() } {
-                                let lx = (pt.x - self.win_x) as f32 / self.renderer.scale;
-                                let ly = (pt.y - self.win_y) as f32 / self.renderer.scale;
-                                if !self.current_island_rect().contains(lx, ly) {
-                                    self.set_stage(IslandStage::Compact, false);
-                                }
-                            }
-                        }
-                    }
-                }
-                _ => {}
-            }
-        }
-
-        // 3. Periodic audio refresh while open
-        if self.stage != IslandStage::Compact
-            && self.dragging.is_none()
-            && self.last_audio_poll.elapsed() >= Duration::from_millis(300)
-        {
-            let refresh_devs = self.last_device_refresh.elapsed() >= Duration::from_millis(1800);
-            self.refresh_snapshot(refresh_devs);
-        }
-
-        // 4. Advance critically-damped smooth exponential springs
+        // 2. Smooth critically-damped exponential transitions
         let (tw, th, tr) = self.target_geometry();
         let top = self.target_opacity();
         let t_compact = if self.stage == IslandStage::Compact { 1.0 } else { 0.0 };
-        let t_hover = if self.stage == IslandStage::HoverMixer { 1.0 } else { 0.0 };
-        let t_long = if self.stage == IslandStage::LongFull { 1.0 } else { 0.0 };
+        let t_expanded = if self.stage == IslandStage::Expanded { 1.0 } else { 0.0 };
         let t_tab = self.active_tab.index() as f32;
 
         let mut animating = false;
         animating |= step_exp(&mut self.cur_w, tw, 18.0, dt, 0.15);
         animating |= step_exp(&mut self.cur_h, th, 18.0, dt, 0.15);
         animating |= step_exp(&mut self.cur_r, tr, 18.0, dt, 0.12);
-        animating |= step_exp(&mut self.cur_opacity, top, 12.0, dt, 0.003);
-        animating |= step_exp(&mut self.compact_alpha, t_compact, 22.0, dt, 0.004);
-        animating |= step_exp(&mut self.hover_alpha, t_hover, 22.0, dt, 0.004);
-        animating |= step_exp(&mut self.long_alpha, t_long, 20.0, dt, 0.004);
-        animating |= step_exp(&mut self.tab_indicator_pos, t_tab, 20.0, dt, 0.003);
+        animating |= step_exp(&mut self.cur_opacity, top, 14.0, dt, 0.003);
+        animating |= step_exp(&mut self.compact_alpha, t_compact, 24.0, dt, 0.004);
+        animating |= step_exp(&mut self.expanded_alpha, t_expanded, 22.0, dt, 0.004);
+        animating |= step_exp(&mut self.tab_indicator_pos, t_tab, 22.0, dt, 0.003);
 
         let targets = collect_switch_targets(
             &self.snapshot,
+            self.wifi.radio_on,
             self.config.eq_enabled,
             self.battery.saver_on,
             self.hotspot.is_on,
@@ -1222,33 +1467,21 @@ impl AppShell {
             self.apply_hit_region(&settled_rect);
         }
 
-        let needs_watch = animating
-            || self.hover_enter_at.is_some()
-            || (self.outside_since.is_some() && self.text_focus == TextFieldFocus::None)
-            || self.dragging.is_some()
-            || (self.stage == IslandStage::LongFull
-                && !self.config.pinned
-                && !self.mouse_entered_expanded
-                && self.text_focus == TextFieldFocus::None);
-
-        if !needs_watch {
+        // Keep VSync parked at 0.00% GPU/CPU when not animating (outside click is watched smoothly via timer!)
+        let needs_vsync = animating || self.dragging.is_some();
+        if !needs_vsync {
             self.vsync.set_active(false);
         }
     }
 
     fn on_idle_poll(&mut self) {
+        self.check_outside_click_close();
+
         let prev_fs = self.fg_fullscreen_or_maximized;
         self.fg_fullscreen_or_maximized = is_foreground_fullscreen_or_maximized(self.hwnd);
 
         let prev_clock = self.clock;
         self.clock = LocalClock::now();
-
-        let prev_bat_pct = self.battery.percent;
-        let prev_bat_saver = self.battery.saver_on;
-        let prev_bat_chg = self.battery.charging;
-        if self.stage == IslandStage::LongFull || self.clock.second % 5 == 0 {
-            self.battery = query_battery_snapshot();
-        }
 
         let mut caret_changed = false;
         if self.text_focus != TextFieldFocus::None {
@@ -1256,57 +1489,127 @@ impl AppShell {
             caret_changed = true;
         }
 
-        let prev_vol = (self.snapshot.master_volume * 100.0).round() as i32;
-        let prev_muted = self.snapshot.master_muted;
-        let prev_out = self.snapshot.active_output_name.clone();
-        let prev_bt_conn = self
-            .snapshot
-            .bluetooth_devices
-            .iter()
-            .filter(|b| b.state == BtConnectionState::Connected)
-            .count();
+        let mut state_changed = prev_fs != self.fg_fullscreen_or_maximized || caret_changed;
 
-        let refresh_devs = self.last_device_refresh.elapsed() >= Duration::from_secs(3);
-        self.refresh_snapshot(refresh_devs);
-
-        let new_vol = (self.snapshot.master_volume * 100.0).round() as i32;
-        let new_bt_conn = self
-            .snapshot
-            .bluetooth_devices
-            .iter()
-            .filter(|b| b.state == BtConnectionState::Connected)
-            .count();
-
-        let clock_changed = if self.stage == IslandStage::LongFull
-            && self.active_tab == ActiveTab::Calendar
-        {
-            prev_clock.second != self.clock.second
+        if self.stage == IslandStage::Compact {
+            // COLLAPSED LAZY MODE: ONLY time/date, lightweight active output icon, & event-driven battery!
+            // ZERO Wi-Fi scans, ZERO BT discovery, ZERO Hotspot client enumeration, ZERO USB polling!
+            if prev_clock.minute != self.clock.minute || prev_clock.day != self.clock.day {
+                state_changed = true;
+            }
+            if self.last_compact_audio_check.elapsed() >= Duration::from_secs(2) {
+                self.last_compact_audio_check = Instant::now();
+                if let Some((kind, name, muted)) = AudioController::query_active_output_kind_only()
+                {
+                    if self.snapshot.active_output_kind != kind
+                        || self.snapshot.master_muted != muted
+                        || self.snapshot.active_output_name != name
+                    {
+                        self.snapshot.active_output_kind = kind;
+                        self.snapshot.active_output_name = name;
+                        self.snapshot.master_muted = muted;
+                        state_changed = true;
+                    }
+                }
+            }
+            if self.last_battery_fallback_poll.elapsed() >= Duration::from_secs(30) {
+                self.last_battery_fallback_poll = Instant::now();
+                let next_bat = query_battery_snapshot(false);
+                if next_bat.percent != self.battery.percent
+                    || next_bat.charging != self.battery.charging
+                    || next_bat.saver_on != self.battery.saver_on
+                    || next_bat.has_battery != self.battery.has_battery
+                {
+                    self.battery = next_bat;
+                    state_changed = true;
+                }
+            }
+            if state_changed {
+                let (tw, th, _) = self.target_geometry();
+                if (tw - self.cur_w).abs() > 0.5 || prev_fs != self.fg_fullscreen_or_maximized {
+                    self.wake_vsync();
+                } else {
+                    let r = self.renderer.island_rect_for(tw, th);
+                    self.apply_hit_region(&r);
+                    self.render_and_present();
+                }
+            }
         } else {
-            prev_clock.minute != self.clock.minute
-        };
+            // EXPANDED MODE: refresh ONLY the currently active tab's lightweight live state!
+            match self.active_tab {
+                ActiveTab::MixerEq => {
+                    if self.dragging.is_none()
+                        && self.last_audio_poll.elapsed() >= Duration::from_millis(650)
+                    {
+                        self.refresh_snapshot(false);
+                        state_changed = true;
+                    }
+                }
+                ActiveTab::DevicesBluetooth => {
+                    if self.last_device_refresh.elapsed() >= Duration::from_secs(3) {
+                        self.refresh_snapshot(true);
+                        state_changed = true;
+                    }
+                }
+                ActiveTab::Calendar => {
+                    if prev_clock.second != self.clock.second {
+                        state_changed = true;
+                    }
+                }
+                ActiveTab::BatteryPower => {
+                    if self.last_battery_fallback_poll.elapsed() >= Duration::from_secs(4) {
+                        self.last_battery_fallback_poll = Instant::now();
+                        let prev_note = self.battery.saver_note.clone();
+                        let next_bat = query_battery_snapshot(false);
+                        self.battery.percent = next_bat.percent;
+                        self.battery.ac_plugged = next_bat.ac_plugged;
+                        self.battery.charging = next_bat.charging;
+                        self.battery.life_seconds = next_bat.life_seconds;
+                        self.battery.saver_on = next_bat.saver_on;
+                        self.battery.power_mode = next_bat.power_mode;
+                        self.battery.saver_note = prev_note;
+                        state_changed = true;
+                    }
+                }
+                ActiveTab::Wifi | ActiveTab::Hotspot => {}
+            }
 
-        let bat_changed = prev_bat_pct != self.battery.percent
-            || prev_bat_saver != self.battery.saver_on
-            || prev_bat_chg != self.battery.charging;
-
-        let state_changed = prev_fs != self.fg_fullscreen_or_maximized
-            || prev_vol != new_vol
-            || prev_muted != self.snapshot.master_muted
-            || prev_out != self.snapshot.active_output_name
-            || prev_bt_conn != new_bt_conn
-            || clock_changed
-            || bat_changed
-            || caret_changed
-            || self.stage != IslandStage::Compact;
-
-        if state_changed {
-            if prev_fs != self.fg_fullscreen_or_maximized || prev_bat_saver != self.battery.saver_on
-            {
-                self.wake_vsync();
-            } else {
+            if state_changed {
                 self.render_and_present();
             }
         }
+    }
+
+    fn on_power_broadcast(&mut self) {
+        let prev_note = self.battery.saver_note.clone();
+        let prev_design = self.battery.designed_capacity_mwh;
+        let prev_full = self.battery.full_charged_capacity_mwh;
+        let prev_cycles = self.battery.cycle_count;
+
+        self.battery = query_battery_snapshot(false);
+        // Preserve cached hardware health + clear stale blocked note if OS saver flipped externally!
+        self.battery.designed_capacity_mwh = prev_design;
+        self.battery.full_charged_capacity_mwh = prev_full;
+        self.battery.cycle_count = prev_cycles;
+        if self.battery.saver_on {
+            self.battery.saver_note = None;
+        } else {
+            self.battery.saver_note = prev_note;
+        }
+
+        if self.stage == IslandStage::Expanded
+            && matches!(self.active_tab, ActiveTab::BatteryPower | ActiveTab::MixerEq)
+        {
+            self.brightness = query_brightness_snapshot();
+        }
+        self.wake_vsync();
+    }
+
+    fn on_time_change(&mut self) {
+        self.clock = LocalClock::now();
+        self.cal_view_year = self.clock.year;
+        self.cal_view_month = self.clock.month;
+        self.wake_vsync();
     }
 
     fn hit_test_action(&self, lx: f32, ly: f32) -> Option<HitAction> {
@@ -1328,7 +1631,8 @@ impl AppShell {
     }
 
     fn update_cursor(&self, lx: f32, ly: f32) {
-        let interactive = self.hit_test_action(lx, ly).is_some();
+        let interactive =
+            self.stage == IslandStage::Expanded && self.hit_test_action(lx, ly).is_some();
         unsafe {
             if let Ok(cur) = LoadCursorW(None, if interactive { IDC_HAND } else { IDC_ARROW }) {
                 SetCursor(cur);
@@ -1336,7 +1640,23 @@ impl AppShell {
         }
     }
 
+    /// STRICT SECTION 4.1 COMPLIANCE:
+    /// Hover on the collapsed Notch MUST do absolutely nothing (no expansion, no menus, no commands, no hover effects).
+    /// Visual hover feedback is permitted ONLY on buttons/controls inside the Expanded Control Center.
     fn on_mouse_move(&mut self, px: i32, py: i32) {
+        let lx = px as f32 / self.renderer.scale;
+        let ly = py as f32 / self.renderer.scale;
+
+        if let Some(drag) = self.dragging.clone() {
+            self.handle_drag_move(drag, lx, ly);
+            return;
+        }
+
+        if self.stage == IslandStage::Compact {
+            // STRICT NO-OP on hover over collapsed Notch!
+            return;
+        }
+
         if !self.tracking_mouse_leave {
             let mut tme = TRACKMOUSEEVENT {
                 cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
@@ -1350,46 +1670,21 @@ impl AppShell {
             self.tracking_mouse_leave = true;
         }
 
-        let lx = px as f32 / self.renderer.scale;
-        let ly = py as f32 / self.renderer.scale;
-
-        if let Some(drag) = self.dragging.clone() {
-            self.handle_drag_move(drag, lx, ly);
-            return;
-        }
-
-        let inside = self.current_island_rect().contains(lx, ly);
-        if inside {
+        if self.current_island_rect().contains(lx, ly) {
             self.mouse_logical = Some((lx, ly));
-            self.outside_since = None;
-            if self.stage == IslandStage::LongFull {
-                self.mouse_entered_expanded = true;
-            } else if self.stage == IslandStage::Compact && self.hover_enter_at.is_none() {
-                self.hover_enter_at = Some(Instant::now());
-            }
             self.update_cursor(lx, ly);
-            self.wake_vsync();
-        } else {
+            self.render_and_present();
+        } else if self.mouse_logical.is_some() {
             self.mouse_logical = None;
-            self.hover_enter_at = None;
-            if self.stage != IslandStage::Compact && self.outside_since.is_none() {
-                self.outside_since = Some(Instant::now());
-                self.wake_vsync();
-            } else if self.fg_fullscreen_or_maximized {
-                self.wake_vsync();
-            }
+            self.render_and_present();
         }
     }
 
     fn on_mouse_leave(&mut self) {
         self.tracking_mouse_leave = false;
-        self.mouse_logical = None;
-        self.hover_enter_at = None;
-        if self.dragging.is_none() {
-            if self.stage != IslandStage::Compact {
-                self.outside_since = Some(Instant::now());
-            }
-            self.wake_vsync();
+        if self.stage == IslandStage::Expanded && self.mouse_logical.is_some() {
+            self.mouse_logical = None;
+            self.render_and_present();
         }
     }
 
@@ -1442,12 +1737,19 @@ impl AppShell {
                     self.render_and_present();
                 }
             }
-            DragTarget::MoveIsland {
+            DragTarget::Brightness(track) => {
+                let pct = (track.normalized_x(lx) * 100.0).round().clamp(0.0, 100.0) as u8;
+                if pct != self.brightness.percent {
+                    self.brightness.percent = pct;
+                    let _ = set_screen_brightness(pct, self.brightness.backend);
+                    self.render_and_present();
+                }
+            }
+            DragTarget::MoveNotch {
                 start_screen_x,
                 start_screen_y,
                 orig_win_x,
-                orig_win_y,
-                expand_on_click,
+                click_action,
                 right_button,
                 mut did_drag,
             } => {
@@ -1455,51 +1757,78 @@ impl AppShell {
                 if unsafe { GetCursorPos(&mut pt).is_ok() } {
                     let dx = pt.x - start_screen_x;
                     let dy = pt.y - start_screen_y;
-                    if !did_drag && (dx.abs() > 5 || dy.abs() > 5) {
+                    if !did_drag && exceeds_drag_threshold(dx, dy) {
                         did_drag = true;
-                        self.hover_enter_at = None;
                     }
                     if did_drag {
+                        // True Apple Notch multi-monitor drag: glides along top bezel (`rcMonitor.top`) of whichever monitor cursor is over!
                         let (phys_w, _) = self.renderer.physical_size();
-                        let sw = unsafe { GetSystemMetrics(SM_CXSCREEN) };
-                        let sh = unsafe { GetSystemMetrics(SM_CYSCREEN) };
-                        let nx = (orig_win_x + dx).clamp(-phys_w / 3, (sw - phys_w / 2).max(0));
-                        let raw_y = (orig_win_y + dy).clamp(0, (sh - 60).max(0));
-                        // Magnetically snap flush to top bezel (Notch y = 0) when within 28px of top edge
-                        let ny = if raw_y <= 28 { 0 } else { raw_y };
-                        self.dragging = Some(DragTarget::MoveIsland {
-                            start_screen_x,
-                            start_screen_y,
-                            orig_win_x,
-                            orig_win_y,
-                            expand_on_click,
-                            right_button,
-                            did_drag,
-                        });
-                        self.move_window_to(nx, ny);
+                        let panel_phys_w = ((self.cur_w + self.renderer.theme.notch_ear_r * 2.0)
+                            * self.renderer.scale)
+                            .ceil() as i32;
+                        unsafe {
+                            let hmon = MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST);
+                            let mut mi: MONITORINFO = zeroed();
+                            mi.cbSize = size_of::<MONITORINFO>() as u32;
+                            if GetMonitorInfoW(hmon, &mut mi).as_bool() {
+                                let desired_x = orig_win_x + dx;
+                                let nx = clamp_notch_x_to_monitor(
+                                    desired_x,
+                                    phys_w,
+                                    panel_phys_w,
+                                    mi.rcMonitor.left,
+                                    mi.rcMonitor.right,
+                                );
+                                let ny = mi.rcMonitor.top;
+                                self.dragging = Some(DragTarget::MoveNotch {
+                                    start_screen_x,
+                                    start_screen_y,
+                                    orig_win_x,
+                                    click_action,
+                                    right_button,
+                                    did_drag,
+                                });
+                                self.move_window_to(nx, ny);
+                            }
+                        }
                     }
                 }
             }
         }
     }
 
+    fn begin_move_drag(&mut self, click_action: ClickActionAfterDrag, right_button: bool) {
+        let mut pt = POINT::default();
+        if unsafe { GetCursorPos(&mut pt).is_ok() } {
+            self.dragging = Some(DragTarget::MoveNotch {
+                start_screen_x: pt.x,
+                start_screen_y: pt.y,
+                orig_win_x: self.win_x,
+                click_action,
+                right_button,
+                did_drag: false,
+            });
+            unsafe { SetCapture(self.hwnd) };
+        }
+    }
+
     fn on_lbutton_down(&mut self, px: i32, py: i32) {
         let lx = px as f32 / self.renderer.scale;
         let ly = py as f32 / self.renderer.scale;
-        self.mouse_logical = Some((lx, ly));
+        if self.stage == IslandStage::Expanded {
+            self.mouse_logical = Some((lx, ly));
+        }
 
         let Some(action) = self.hit_test_action(lx, ly) else {
             self.set_text_focus(TextFieldFocus::None);
-            if self.stage == IslandStage::HoverMixer && self.current_island_rect().contains(lx, ly)
-            {
-                self.begin_move_drag(true, false);
-            }
             return;
         };
 
         if !matches!(
             action,
-            HitAction::FocusHotspotSsid
+            HitAction::FocusWifiPassword
+                | HitAction::ToggleShowWifiPass
+                | HitAction::FocusHotspotSsid
                 | HitAction::FocusHotspotPass
                 | HitAction::ToggleShowHotspotPass
         ) {
@@ -1507,14 +1836,14 @@ impl AppShell {
         }
 
         match action {
-            HitAction::CompactPillBody => {
-                self.begin_move_drag(true, false);
+            HitAction::CompactNotchBody => {
+                self.begin_move_drag(ClickActionAfterDrag::TogglePanel, false);
+            }
+            HitAction::CompactTimeDateClick => {
+                self.begin_move_drag(ClickActionAfterDrag::OpenCalendarTab, false);
             }
             HitAction::IslandDragHeader => {
-                self.begin_move_drag(false, false);
-            }
-            HitAction::ExpandToLongMode => {
-                self.set_stage(IslandStage::LongFull, true);
+                self.begin_move_drag(ClickActionAfterDrag::CollapsePanel, false);
             }
             HitAction::TogglePin => {
                 self.config.pinned = !self.config.pinned;
@@ -1522,8 +1851,34 @@ impl AppShell {
                 self.render_and_present();
             }
             HitAction::CollapseToCompact => {
-                self.set_stage(IslandStage::Compact, false);
+                self.set_stage(IslandStage::Compact);
             }
+            HitAction::SelectTab(tab) => {
+                self.select_tab(tab);
+            }
+
+            // --- Tab 1: Wi-Fi ---
+            HitAction::ToggleWifiRadio => self.spawn_wifi_radio_toggle(),
+            HitAction::RefreshWifi => self.spawn_wifi_query(true),
+            HitAction::SelectWifiNetwork(ssid) => self.on_select_wifi_network(&ssid),
+            HitAction::DisconnectWifi => self.spawn_wifi_disconnect(),
+            HitAction::FocusWifiPassword => self.set_text_focus(TextFieldFocus::WifiPassword),
+            HitAction::ToggleShowWifiPass => {
+                self.wifi_show_pass = !self.wifi_show_pass;
+                self.render_and_present();
+            }
+            HitAction::ConnectWifiSubmit => self.spawn_wifi_connect_with_password(),
+            HitAction::CancelWifiConnect => {
+                self.wifi_connect_cancel.store(true, Ordering::Relaxed);
+                self.wifi.connecting_ssid = None;
+                self.clear_wifi_password_state();
+                self.set_text_focus(TextFieldFocus::None);
+                self.wake_vsync();
+            }
+            HitAction::OpenWinWifiSettings => open_settings_uri(w!("ms-settings:network-wifi"), Some(w!("ms-settings:network"))),
+            HitAction::OpenWinLocationSettings => open_settings_uri(w!("ms-settings:privacy-location"), Some(w!("ms-settings:network-wifi"))),
+
+            // --- Tab 2: Mixer & EQ + Brightness ---
             HitAction::MasterMuteToggle => {
                 let next = !self.snapshot.master_muted;
                 let _ = AudioController::set_master_mute(next);
@@ -1560,23 +1915,6 @@ impl AppShell {
                 unsafe { SetCapture(self.hwnd) };
                 self.render_and_present();
             }
-            HitAction::SelectTab(tab) => {
-                self.active_tab = tab;
-                self.scroll_offset = 0;
-                match tab {
-                    ActiveTab::Devices | ActiveTab::Bluetooth => self.refresh_snapshot(true),
-                    ActiveTab::Calendar => {
-                        self.clock = LocalClock::now();
-                        self.battery = query_battery_snapshot();
-                    }
-                    ActiveTab::System => {
-                        self.battery = query_battery_snapshot();
-                        self.spawn_hotspot_query();
-                    }
-                    _ => {}
-                }
-                self.wake_vsync();
-            }
             HitAction::AppMuteToggle(key) => {
                 if let Some(app) = self.snapshot.apps.iter_mut().find(|a| a.key == key) {
                     let next = !app.muted;
@@ -1600,19 +1938,30 @@ impl AppShell {
                 unsafe { SetCapture(self.hwnd) };
                 self.render_and_present();
             }
-            HitAction::SelectOutput(id) => {
-                let _ = set_default_output_device(&id);
-                self.refresh_snapshot(true);
+            HitAction::CycleNextOutput => {
+                if self.snapshot.outputs.len() > 1 {
+                    let cur_idx = self
+                        .snapshot
+                        .outputs
+                        .iter()
+                        .position(|o| o.is_default)
+                        .unwrap_or(0);
+                    let next_idx = (cur_idx + 1) % self.snapshot.outputs.len();
+                    let next_id = self.snapshot.outputs[next_idx].id.clone();
+                    let _ = set_default_output_device(&next_id);
+                    self.refresh_snapshot(true);
+                    self.wake_vsync();
+                }
+            }
+            HitAction::ToggleEqDrawer => {
+                self.config.eq_drawer_open = !self.config.eq_drawer_open;
+                self.config.save();
+                let (tw, th, _) = self.target_geometry();
+                let r = self.renderer.island_rect_for(tw, th);
+                self.apply_hit_region(&r);
                 self.wake_vsync();
             }
-            HitAction::SelectInput(id) => {
-                let _ = set_default_input_device(&id);
-                self.refresh_snapshot(true);
-                self.wake_vsync();
-            }
-            HitAction::EqToggle => {
-                self.toggle_equalizer();
-            }
+            HitAction::EqToggle => self.toggle_equalizer(),
             HitAction::EqSelectPreset(idx) => {
                 if idx < EQ_PRESET_GAINS.len() {
                     self.config.eq_preset = idx;
@@ -1648,21 +1997,47 @@ impl AppShell {
                     self.wake_vsync();
                 }
             }
-            HitAction::ToggleBtRadio => {
-                self.spawn_bt_radio_toggle();
+            HitAction::BrightnessSlider(track) => {
+                let pct = (track.normalized_x(lx) * 100.0).round().clamp(0.0, 100.0) as u8;
+                self.brightness.percent = pct;
+                let _ = set_screen_brightness(pct, self.brightness.backend);
+                self.dragging = Some(DragTarget::Brightness(track));
+                unsafe { SetCapture(self.hwnd) };
+                self.render_and_present();
             }
-            HitAction::ToggleBluetooth(cid) => {
-                self.spawn_bt_device_toggle(&cid);
+            HitAction::OpenWinSoundSettings => open_settings_uri(w!("ms-settings:sound"), None),
+            HitAction::OpenWinVolumeMixer => open_settings_uri(w!("ms-settings:apps-volume"), Some(w!("ms-settings:sound"))),
+
+            // --- Tab 3: Devices & Bluetooth ---
+            HitAction::SelectOutput(id) => {
+                let _ = set_default_output_device(&id);
+                self.refresh_snapshot(true);
+                self.wake_vsync();
             }
-            HitAction::StartOrStopBtScan => {
-                self.toggle_bt_scan();
+            HitAction::SelectInput(id) => {
+                let _ = set_default_input_device(&id);
+                self.refresh_snapshot(true);
+                self.wake_vsync();
             }
-            HitAction::PairNewBtDevice(aep_id) => {
-                self.spawn_bt_pair(&aep_id);
+            HitAction::ToggleBtRadio => self.spawn_bt_radio_toggle(),
+            HitAction::ToggleBluetooth(cid) => self.spawn_bt_device_toggle(&cid),
+            HitAction::StartOrStopBtScan => self.toggle_bt_scan(),
+            HitAction::PairNewBtDevice(aep_id) => self.spawn_bt_pair(&aep_id),
+            HitAction::OpenWinQuickConnect => open_windows_bt_quick_connect(),
+            HitAction::OpenWinDeviceSettings => open_settings_uri(w!("ms-settings:bluetooth"), Some(w!("ms-settings:connecteddevices"))),
+
+            // --- Tab 4: Hotspot ---
+            HitAction::ToggleHotspot => self.spawn_hotspot_toggle(),
+            HitAction::FocusHotspotSsid => self.set_text_focus(TextFieldFocus::HotspotSsid),
+            HitAction::FocusHotspotPass => self.set_text_focus(TextFieldFocus::HotspotPass),
+            HitAction::ToggleShowHotspotPass => {
+                self.hotspot_show_pass = !self.hotspot_show_pass;
+                self.render_and_present();
             }
-            HitAction::OpenWinQuickConnect => {
-                open_windows_bt_quick_connect();
-            }
+            HitAction::ApplyHotspotConfig => self.spawn_hotspot_apply_config(),
+            HitAction::OpenWinHotspotSettings => open_settings_uri(w!("ms-settings:network-mobilehotspot"), Some(w!("ms-settings:network"))),
+
+            // --- Tab 5: Time & Calendar ---
             HitAction::CalendarPrevMonth => {
                 let (y, m) = prev_month(self.cal_view_year, self.cal_view_month);
                 self.cal_view_year = y;
@@ -1681,43 +2056,26 @@ impl AppShell {
                 self.cal_view_month = self.clock.month;
                 self.render_and_present();
             }
-            HitAction::ToggleBatterySaver => {
-                let next = !self.battery.saver_on;
-                let _ = toggle_battery_saver(next);
-                self.battery = query_battery_snapshot();
-                self.wake_vsync();
-            }
+            HitAction::OpenWinTimeSettings => open_settings_uri(w!("ms-settings:dateandtime"), None),
+
+            // --- Tab 6: Battery & Power ---
+            HitAction::ToggleBatterySaver => self.spawn_battery_saver_toggle(),
             HitAction::SelectPowerMode(mode) => {
                 let _ = set_power_mode(mode);
-                self.battery = query_battery_snapshot();
+                let prev_note = self.battery.saver_note.clone();
+                let prev_d = self.battery.designed_capacity_mwh;
+                let prev_f = self.battery.full_charged_capacity_mwh;
+                let prev_c = self.battery.cycle_count;
+                self.battery = query_battery_snapshot(false);
+                self.battery.designed_capacity_mwh = prev_d;
+                self.battery.full_charged_capacity_mwh = prev_f;
+                self.battery.cycle_count = prev_c;
+                self.battery.saver_note = prev_note;
                 self.wake_vsync();
             }
-            HitAction::ToggleHotspot => {
-                self.spawn_hotspot_toggle();
+            HitAction::OpenWinBatterySettings => {
+                open_settings_uri(w!("ms-settings:batterysaver"), Some(w!("ms-settings:powersleep")));
             }
-            HitAction::FocusHotspotSsid => {
-                self.set_text_focus(TextFieldFocus::HotspotSsid);
-            }
-            HitAction::FocusHotspotPass => {
-                self.set_text_focus(TextFieldFocus::HotspotPass);
-            }
-            HitAction::ToggleShowHotspotPass => {
-                self.hotspot_show_pass = !self.hotspot_show_pass;
-                self.render_and_present();
-            }
-            HitAction::ApplyHotspotConfig => {
-                self.spawn_hotspot_apply_config();
-            }
-            HitAction::OpenWinHotspotSettings => unsafe {
-                ShellExecuteW(
-                    None,
-                    w!("open"),
-                    w!("ms-settings:network-mobilehotspot"),
-                    None,
-                    None,
-                    SW_SHOWNORMAL,
-                );
-            },
         }
     }
 
@@ -1732,6 +2090,12 @@ impl AppShell {
             return;
         }
         match self.text_focus {
+            TextFieldFocus::WifiPassword => {
+                if self.wifi_pass_input.chars().count() < 63 {
+                    self.wifi_pass_input.push(ch);
+                    self.wifi.status_note = None;
+                }
+            }
             TextFieldFocus::HotspotSsid => {
                 if self.hotspot_ssid_input.chars().count() < 32 {
                     self.hotspot_ssid_input.push(ch);
@@ -1751,6 +2115,14 @@ impl AppShell {
     }
 
     fn on_key_down(&mut self, vk: u32) {
+        if vk == 0x1B {
+            if self.text_focus != TextFieldFocus::None {
+                self.set_text_focus(TextFieldFocus::None);
+            } else if self.stage == IslandStage::Expanded {
+                self.set_stage(IslandStage::Compact);
+            }
+            return;
+        }
         if self.text_focus == TextFieldFocus::None {
             return;
         }
@@ -1758,8 +2130,8 @@ impl AppShell {
 
         match vk {
             0x08 => {
-                // VK_BACK (Ctrl+Backspace clears field; Backspace pops 1 char)
                 let target = match self.text_focus {
+                    TextFieldFocus::WifiPassword => &mut self.wifi_pass_input,
                     TextFieldFocus::HotspotSsid => &mut self.hotspot_ssid_input,
                     TextFieldFocus::HotspotPass => &mut self.hotspot_pass_input,
                     TextFieldFocus::None => return,
@@ -1769,65 +2141,58 @@ impl AppShell {
                 } else {
                     target.pop();
                 }
-                self.hotspot.status_note = None;
                 self.caret_visible = true;
                 self.render_and_present();
             }
             0x09 => {
-                // VK_TAB cycles SSID <-> Password
-                let next = if self.text_focus == TextFieldFocus::HotspotSsid {
-                    TextFieldFocus::HotspotPass
-                } else {
-                    TextFieldFocus::HotspotSsid
-                };
-                self.set_text_focus(next);
+                if matches!(
+                    self.text_focus,
+                    TextFieldFocus::HotspotSsid | TextFieldFocus::HotspotPass
+                ) {
+                    let next = if self.text_focus == TextFieldFocus::HotspotSsid {
+                        TextFieldFocus::HotspotPass
+                    } else {
+                        TextFieldFocus::HotspotSsid
+                    };
+                    self.set_text_focus(next);
+                }
             }
-            0x0D => {
-                // VK_RETURN applies credentials
-                self.set_text_focus(TextFieldFocus::None);
-                self.spawn_hotspot_apply_config();
-            }
-            0x1B => {
-                // VK_ESCAPE cancels text focus
-                self.set_text_focus(TextFieldFocus::None);
-            }
+            0x0D => match self.text_focus {
+                TextFieldFocus::WifiPassword => {
+                    self.set_text_focus(TextFieldFocus::None);
+                    self.spawn_wifi_connect_with_password();
+                }
+                TextFieldFocus::HotspotSsid | TextFieldFocus::HotspotPass => {
+                    self.set_text_focus(TextFieldFocus::None);
+                    self.spawn_hotspot_apply_config();
+                }
+                TextFieldFocus::None => {}
+            },
             0x56 if ctrl_down => {
-                // Ctrl+V paste Unicode text from clipboard
                 if let Some(clip) = read_clipboard_text(self.hwnd) {
                     let clean: String = clip.chars().filter(|c| !c.is_control()).collect();
                     match self.text_focus {
+                        TextFieldFocus::WifiPassword => {
+                            let rem = 63usize.saturating_sub(self.wifi_pass_input.chars().count());
+                            self.wifi_pass_input.extend(clean.chars().take(rem));
+                        }
                         TextFieldFocus::HotspotSsid => {
-                            let rem = 32usize.saturating_sub(self.hotspot_ssid_input.chars().count());
+                            let rem =
+                                32usize.saturating_sub(self.hotspot_ssid_input.chars().count());
                             self.hotspot_ssid_input.extend(clean.chars().take(rem));
                         }
                         TextFieldFocus::HotspotPass => {
-                            let rem = 63usize.saturating_sub(self.hotspot_pass_input.chars().count());
+                            let rem =
+                                63usize.saturating_sub(self.hotspot_pass_input.chars().count());
                             self.hotspot_pass_input.extend(clean.chars().take(rem));
                         }
                         TextFieldFocus::None => {}
                     }
-                    self.hotspot.status_note = None;
                     self.caret_visible = true;
                     self.render_and_present();
                 }
             }
             _ => {}
-        }
-    }
-
-    fn begin_move_drag(&mut self, expand_on_click: bool, right_button: bool) {
-        let mut pt = POINT::default();
-        if unsafe { GetCursorPos(&mut pt).is_ok() } {
-            self.dragging = Some(DragTarget::MoveIsland {
-                start_screen_x: pt.x,
-                start_screen_y: pt.y,
-                orig_win_x: self.win_x,
-                orig_win_y: self.win_y,
-                expand_on_click,
-                right_button,
-                did_drag: false,
-            });
-            unsafe { SetCapture(self.hwnd) };
         }
     }
 
@@ -1839,18 +2204,35 @@ impl AppShell {
             let _ = ReleaseCapture();
         }
         match drag {
-            DragTarget::MoveIsland {
-                expand_on_click,
+            DragTarget::MoveNotch {
+                click_action,
                 right_button: false,
                 did_drag,
                 ..
             } => {
                 if did_drag {
+                    // Persist exact dragged position across restarts; NEVER accidentally expand!
                     self.config.island_x = Some(self.win_x);
                     self.config.island_y = self.win_y;
                     self.config.save();
-                } else if expand_on_click {
-                    self.set_stage(IslandStage::LongFull, true);
+                } else {
+                    match click_action {
+                        ClickActionAfterDrag::TogglePanel => self.toggle_expanded(),
+                        ClickActionAfterDrag::OpenCalendarTab => {
+                            self.active_tab = ActiveTab::Calendar;
+                            self.config.last_tab = ActiveTab::Calendar.index() as u8;
+                            self.config.save();
+                            if self.stage == IslandStage::Compact {
+                                self.set_stage(IslandStage::Expanded);
+                            } else {
+                                self.select_tab(ActiveTab::Calendar);
+                            }
+                        }
+                        ClickActionAfterDrag::CollapsePanel => {
+                            self.set_stage(IslandStage::Compact);
+                        }
+                        ClickActionAfterDrag::None => {}
+                    }
                 }
             }
             DragTarget::EqBand { .. } => {
@@ -1864,12 +2246,12 @@ impl AppShell {
         let lx = px as f32 / self.renderer.scale;
         let ly = py as f32 / self.renderer.scale;
         if self.current_island_rect().contains(lx, ly) {
-            self.begin_move_drag(false, true);
+            self.begin_move_drag(ClickActionAfterDrag::None, true);
         }
     }
 
     fn on_rbutton_up(&mut self) {
-        if let Some(DragTarget::MoveIsland {
+        if let Some(DragTarget::MoveNotch {
             right_button: true,
             did_drag,
             ..
@@ -1891,13 +2273,19 @@ impl AppShell {
     }
 
     fn on_mbutton_down(&mut self) {
-        let next = !self.snapshot.master_muted;
-        let _ = AudioController::set_master_mute(next);
-        self.snapshot.master_muted = next;
-        self.wake_vsync();
+        if self.stage == IslandStage::Expanded {
+            let next = !self.snapshot.master_muted;
+            let _ = AudioController::set_master_mute(next);
+            self.snapshot.master_muted = next;
+            self.wake_vsync();
+        }
     }
 
     fn on_mouse_wheel(&mut self, delta: i16, px: i32, py: i32) {
+        // Strict Section 3.3: no wheel controls on collapsed Notch!
+        if self.stage != IslandStage::Expanded {
+            return;
+        }
         let lx = px as f32 / self.renderer.scale;
         let ly = py as f32 / self.renderer.scale;
         let steps = if delta > 0 { 1 } else { -1 };
@@ -1940,19 +2328,31 @@ impl AppShell {
                         self.config.save();
                     }
                 }
+                WheelTarget::Brightness => {
+                    if self.brightness.available {
+                        let np = (self.brightness.percent as i32 + steps * 5).clamp(0, 100) as u8;
+                        self.brightness.percent = np;
+                        let _ = set_screen_brightness(np, self.brightness.backend);
+                    }
+                }
+                WheelTarget::ScrollList => {
+                    if steps < 0 {
+                        self.scroll_offset = self.scroll_offset.saturating_add(1);
+                    } else {
+                        self.scroll_offset = self.scroll_offset.saturating_sub(1);
+                    }
+                }
             }
             self.render_and_present();
             return;
         }
 
-        if self.stage == IslandStage::LongFull {
-            if steps < 0 {
-                self.scroll_offset = self.scroll_offset.saturating_add(1);
-            } else {
-                self.scroll_offset = self.scroll_offset.saturating_sub(1);
-            }
-            self.render_and_present();
+        if steps < 0 {
+            self.scroll_offset = self.scroll_offset.saturating_add(1);
+        } else {
+            self.scroll_offset = self.scroll_offset.saturating_sub(1);
         }
+        self.render_and_present();
     }
 
     fn toggle_equalizer(&mut self) {
@@ -1965,20 +2365,159 @@ impl AppShell {
         self.wake_vsync();
     }
 
-    fn spawn_hotspot_query(&self) {
+    // --- Async Wi-Fi Workers ---
+    fn spawn_wifi_query(&mut self, trigger_scan: bool) {
+        self.wifi_req_gen = self.wifi_req_gen.wrapping_add(1);
+        let gen = self.wifi_req_gen;
+        self.wifi.scanning = true;
+        self.wifi_last_scan = Some(Instant::now());
+        self.render_and_present();
+
         let tx = self.worker_tx.clone();
         let hwnd_raw = self.hwnd.0 as isize;
         thread::spawn(move || {
-            let hs = query_hotspot_snapshot_worker();
-            let _ = tx.send(WorkerEvent::HotspotQueried(hs));
-            unsafe {
-                let _ = PostMessageW(
-                    HWND(hwnd_raw as *mut c_void),
-                    WM_WORKER_EVENT,
-                    WPARAM(0),
-                    LPARAM(0),
-                );
-            }
+            let snap = query_wifi_snapshot_worker(trigger_scan);
+            let _ = tx.send(WorkerEvent::WifiQueried { gen, snap });
+            post_worker_wakeup(hwnd_raw);
+        });
+    }
+
+    fn spawn_wifi_radio_toggle(&mut self) {
+        if self.wifi.radio_busy || !self.wifi.hardware_present {
+            return;
+        }
+        let target_on = !self.wifi.radio_on;
+        self.wifi_req_gen = self.wifi_req_gen.wrapping_add(1);
+        let gen = self.wifi_req_gen;
+        self.wifi.radio_busy = true;
+        self.wifi.status_note = None;
+        self.clear_wifi_password_state();
+        self.wake_vsync();
+
+        let tx = self.worker_tx.clone();
+        let hwnd_raw = self.hwnd.0 as isize;
+        thread::spawn(move || {
+            let res = set_wifi_radio_enabled_worker(target_on);
+            let _ = tx.send(WorkerEvent::WifiOpDone { gen, res });
+            post_worker_wakeup(hwnd_raw);
+        });
+    }
+
+    fn on_select_wifi_network(&mut self, ssid: &str) {
+        let Some(net) = self.wifi.networks.iter().find(|n| n.ssid == ssid).cloned() else {
+            return;
+        };
+        if net.saved_profile.is_some() || !net.security.needs_passphrase() {
+            // Connect directly using Windows-managed saved profile or Open security
+            self.clear_wifi_password_state();
+            self.spawn_wifi_connect_direct(net.ssid, net.security, net.saved_profile, None);
+        } else if !net.security.supports_inline_psk() {
+            self.wifi.status_note = Some(String::from(
+                "Enterprise network — use More Wi-Fi Settings",
+            ));
+            self.render_and_present();
+        } else {
+            // Open inline password prompt cleanly
+            self.clear_wifi_password_state();
+            self.wifi_selected_ssid = Some(net.ssid);
+            self.set_text_focus(TextFieldFocus::WifiPassword);
+            let (tw, th, _) = self.target_geometry();
+            let r = self.renderer.island_rect_for(tw, th);
+            self.apply_hit_region(&r);
+            self.wake_vsync();
+        }
+    }
+
+    fn spawn_wifi_connect_with_password(&mut self) {
+        let Some(ssid) = self.wifi_selected_ssid.clone() else {
+            return;
+        };
+        let Some(net) = self.wifi.networks.iter().find(|n| n.ssid == ssid).cloned() else {
+            return;
+        };
+        let pass = self.wifi_pass_input.clone();
+        if pass.len() < 8 {
+            self.wifi.status_note = Some(String::from("Password must be at least 8 characters"));
+            self.render_and_present();
+            return;
+        }
+        self.spawn_wifi_connect_direct(net.ssid, net.security, None, Some(pass));
+    }
+
+    fn spawn_wifi_connect_direct(
+        &mut self,
+        ssid: String,
+        security: crate::core::wifi::WifiSecurity,
+        saved_profile: Option<String>,
+        passphrase: Option<String>,
+    ) {
+        self.wifi_connect_cancel.store(true, Ordering::Relaxed);
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.wifi_connect_cancel = Arc::clone(&cancel);
+
+        self.wifi_req_gen = self.wifi_req_gen.wrapping_add(1);
+        let gen = self.wifi_req_gen;
+        self.wifi.connecting_ssid = Some(ssid.clone());
+        self.wifi.status_note = Some(format!("Connecting to {}...", ssid));
+        self.render_and_present();
+
+        let tx = self.worker_tx.clone();
+        let hwnd_raw = self.hwnd.0 as isize;
+        thread::spawn(move || {
+            let res = connect_wifi_network_worker(
+                &ssid,
+                security,
+                saved_profile.as_deref(),
+                passphrase.as_deref(),
+                &cancel,
+            );
+            let _ = tx.send(WorkerEvent::WifiOpDone { gen, res });
+            post_worker_wakeup(hwnd_raw);
+        });
+    }
+
+    fn spawn_wifi_disconnect(&mut self) {
+        self.wifi_req_gen = self.wifi_req_gen.wrapping_add(1);
+        let gen = self.wifi_req_gen;
+        self.wifi.status_note = Some(String::from("Disconnecting..."));
+        self.render_and_present();
+
+        let tx = self.worker_tx.clone();
+        let hwnd_raw = self.hwnd.0 as isize;
+        thread::spawn(move || {
+            let res = disconnect_wifi_worker();
+            let _ = tx.send(WorkerEvent::WifiOpDone { gen, res });
+            post_worker_wakeup(hwnd_raw);
+        });
+    }
+
+    // --- Async Battery Saver Worker (never blocks UI thread during 160ms OS verification) ---
+    fn spawn_battery_saver_toggle(&mut self) {
+        let target_on = !self.battery.saver_on;
+        self.battery.saver_note = Some(String::from("Updating Windows setting..."));
+        self.render_and_present();
+
+        let tx = self.worker_tx.clone();
+        let hwnd_raw = self.hwnd.0 as isize;
+        thread::spawn(move || {
+            let res = toggle_battery_saver_verified(target_on);
+            let _ = tx.send(WorkerEvent::BatterySaverDone(res));
+            post_worker_wakeup(hwnd_raw);
+        });
+    }
+
+    // --- Async Hotspot Workers ---
+    fn spawn_hotspot_query(&mut self) {
+        self.hotspot_req_gen = self.hotspot_req_gen.wrapping_add(1);
+        let gen = self.hotspot_req_gen;
+        self.hotspot_last_query = Some(Instant::now());
+
+        let tx = self.worker_tx.clone();
+        let hwnd_raw = self.hwnd.0 as isize;
+        thread::spawn(move || {
+            let snap = query_hotspot_snapshot_worker();
+            let _ = tx.send(WorkerEvent::HotspotQueried { gen, snap });
+            post_worker_wakeup(hwnd_raw);
         });
     }
 
@@ -1996,14 +2535,7 @@ impl AppShell {
         thread::spawn(move || {
             let res = set_hotspot_enabled_worker(target_on);
             let _ = tx.send(WorkerEvent::HotspotOpDone(res));
-            unsafe {
-                let _ = PostMessageW(
-                    HWND(hwnd_raw as *mut c_void),
-                    WM_WORKER_EVENT,
-                    WPARAM(0),
-                    LPARAM(0),
-                );
-            }
+            post_worker_wakeup(hwnd_raw);
         });
     }
 
@@ -2033,17 +2565,11 @@ impl AppShell {
         thread::spawn(move || {
             let res = configure_hotspot_credentials_worker(&ssid, &pass);
             let _ = tx.send(WorkerEvent::HotspotOpDone(res));
-            unsafe {
-                let _ = PostMessageW(
-                    HWND(hwnd_raw as *mut c_void),
-                    WM_WORKER_EVENT,
-                    WPARAM(0),
-                    LPARAM(0),
-                );
-            }
+            post_worker_wakeup(hwnd_raw);
         });
     }
 
+    // --- Async Bluetooth Workers (reused from v0.5.0) ---
     fn spawn_bt_radio_toggle(&mut self) {
         if self.bt_radio_busy {
             return;
@@ -2058,14 +2584,7 @@ impl AppShell {
         thread::spawn(move || {
             let _ = set_bt_radio_enabled_worker(target_on);
             let _ = tx.send(WorkerEvent::BtRadioDone);
-            unsafe {
-                let _ = PostMessageW(
-                    HWND(hwnd_raw as *mut c_void),
-                    WM_WORKER_EVENT,
-                    WPARAM(0),
-                    LPARAM(0),
-                );
-            }
+            post_worker_wakeup(hwnd_raw);
         });
     }
 
@@ -2106,14 +2625,7 @@ impl AppShell {
                 connect,
             );
             let _ = tx.send(WorkerEvent::BtDeviceDone(cid_owned));
-            unsafe {
-                let _ = PostMessageW(
-                    HWND(hwnd_raw as *mut c_void),
-                    WM_WORKER_EVENT,
-                    WPARAM(0),
-                    LPARAM(0),
-                );
-            }
+            post_worker_wakeup(hwnd_raw);
         });
     }
 
@@ -2139,24 +2651,10 @@ impl AppShell {
         thread::spawn(move || {
             scan_nearby_unpaired_bt_devices(stop, move |list| {
                 let _ = tx_update.send(WorkerEvent::BtScanUpdate(list));
-                unsafe {
-                    let _ = PostMessageW(
-                        HWND(hwnd_raw as *mut c_void),
-                        WM_WORKER_EVENT,
-                        WPARAM(0),
-                        LPARAM(0),
-                    );
-                }
+                post_worker_wakeup(hwnd_raw);
             });
             let _ = tx_done.send(WorkerEvent::BtScanDone);
-            unsafe {
-                let _ = PostMessageW(
-                    HWND(hwnd_raw as *mut c_void),
-                    WM_WORKER_EVENT,
-                    WPARAM(0),
-                    LPARAM(0),
-                );
-            }
+            post_worker_wakeup(hwnd_raw);
         });
     }
 
@@ -2179,14 +2677,7 @@ impl AppShell {
                 id: id_owned,
                 result,
             });
-            unsafe {
-                let _ = PostMessageW(
-                    HWND(hwnd_raw as *mut c_void),
-                    WM_WORKER_EVENT,
-                    WPARAM(0),
-                    LPARAM(0),
-                );
-            }
+            post_worker_wakeup(hwnd_raw);
         });
     }
 
@@ -2194,6 +2685,30 @@ impl AppShell {
         let mut need_device_refresh = false;
         while let Ok(evt) = self.worker_rx.try_recv() {
             match evt {
+                WorkerEvent::WifiQueried { gen, snap } => {
+                    if gen == self.wifi_req_gen {
+                        let prev_note = self.wifi.status_note.clone();
+                        self.wifi = snap;
+                        if self.wifi.status_note.is_none() {
+                            self.wifi.status_note = prev_note;
+                        }
+                    }
+                }
+                WorkerEvent::WifiOpDone { gen, res } => {
+                    if gen == self.wifi_req_gen {
+                        match res {
+                            Ok(snap) => {
+                                self.clear_wifi_password_state();
+                                self.wifi = snap;
+                            }
+                            Err(err) => {
+                                self.wifi.radio_busy = false;
+                                self.wifi.connecting_ssid = None;
+                                self.wifi.status_note = Some(err);
+                            }
+                        }
+                    }
+                }
                 WorkerEvent::BtDeviceDone(cid) => {
                     self.pending_bt.remove(&cid);
                     need_device_refresh = true;
@@ -2227,43 +2742,61 @@ impl AppShell {
                         d.pairing = false;
                     }
                 }
-                WorkerEvent::HotspotQueried(hs) => {
-                    if self.text_focus == TextFieldFocus::None {
-                        if !hs.ssid.is_empty() {
-                            self.hotspot_ssid_input = hs.ssid.clone();
+                WorkerEvent::HotspotQueried { gen, snap } => {
+                    if gen == self.hotspot_req_gen {
+                        if self.text_focus == TextFieldFocus::None {
+                            if !snap.ssid.is_empty() {
+                                self.hotspot_ssid_input = snap.ssid.clone();
+                            }
+                            if !snap.passphrase.is_empty() {
+                                self.hotspot_pass_input = snap.passphrase.clone();
+                            }
                         }
-                        if !hs.passphrase.is_empty() {
-                            self.hotspot_pass_input = hs.passphrase.clone();
-                        }
+                        self.hotspot = snap;
                     }
-                    self.hotspot = hs;
                 }
                 WorkerEvent::HotspotOpDone(res) => match res {
-                    Ok(hs) => {
+                    Ok(snap) => {
                         if self.text_focus == TextFieldFocus::None {
-                            if !hs.ssid.is_empty() {
-                                self.hotspot_ssid_input = hs.ssid.clone();
+                            if !snap.ssid.is_empty() {
+                                self.hotspot_ssid_input = snap.ssid.clone();
                             }
-                            if !hs.passphrase.is_empty() {
-                                self.hotspot_pass_input = hs.passphrase.clone();
+                            if !snap.passphrase.is_empty() {
+                                self.hotspot_pass_input = snap.passphrase.clone();
                             }
                         }
-                        self.hotspot = hs;
+                        self.hotspot = snap;
                     }
                     Err(err) => {
                         self.hotspot.busy = false;
                         self.hotspot.status_note = Some(err);
                     }
                 },
+                WorkerEvent::BatterySaverDone(res) => {
+                    let prev_d = self.battery.designed_capacity_mwh;
+                    let prev_f = self.battery.full_charged_capacity_mwh;
+                    let prev_c = self.battery.cycle_count;
+                    self.battery = query_battery_snapshot(false);
+                    self.battery.designed_capacity_mwh = prev_d;
+                    self.battery.full_charged_capacity_mwh = prev_f;
+                    self.battery.cycle_count = prev_c;
+                    self.battery.saver_on = res.confirmed_on;
+                    self.battery.saver_note = res.blocked_reason;
+                }
             }
         }
         if need_device_refresh {
             self.refresh_snapshot(true);
         }
+        if self.stage == IslandStage::Expanded {
+            let (tw, th, _) = self.target_geometry();
+            let r = self.renderer.island_rect_for(tw, th);
+            self.apply_hit_region(&r);
+        }
         self.wake_vsync();
     }
 
-    fn reset_pill_position(&mut self) {
+    fn reset_notch_position(&mut self) {
         let (phys_w, _) = self.renderer.physical_size();
         let sw = unsafe { GetSystemMetrics(SM_CXSCREEN) };
         let nx = (sw - phys_w) / 2;
@@ -2282,7 +2815,7 @@ impl AppShell {
             nid.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
             nid.uCallbackMessage = WM_TRAYICON;
             nid.hIcon = self.tray_icon;
-            let tip = "Nyxibel — Native GPU Notch (Alt+V)";
+            let tip = "Nyxibel — Control Center Notch (Alt+V)";
             for (dst, src) in nid.szTip.iter_mut().zip(tip.encode_utf16()) {
                 *dst = src;
             }
@@ -2303,34 +2836,23 @@ impl AppShell {
     fn show_context_menu(&mut self) {
         unsafe {
             let Ok(menu) = CreatePopupMenu() else { return };
-            let toggle_txt = if self.stage == IslandStage::LongFull {
+            let toggle_txt = if self.stage == IslandStage::Expanded {
                 w!("Collapse Notch\tAlt+V")
             } else {
-                w!("Expand Notch Controls\tAlt+V")
+                w!("Open Control Center\tAlt+V")
             };
             let _ = AppendMenuW(menu, MF_STRING, MENU_TOGGLE, toggle_txt);
             let _ = AppendMenuW(
                 menu,
                 MF_STRING | if self.config.pinned { MF_CHECKED } else { MF_UNCHECKED },
                 MENU_PIN,
-                w!("Pin Long-Mode Open"),
+                w!("Pin Control Center Open"),
             );
             let _ = AppendMenuW(
                 menu,
                 MF_STRING | if self.config.eq_enabled { MF_CHECKED } else { MF_UNCHECKED },
                 MENU_EQ_TOGGLE,
                 w!("5-Band Equalizer"),
-            );
-            let _ = AppendMenuW(
-                menu,
-                MF_STRING
-                    | if self.battery.saver_on {
-                        MF_CHECKED
-                    } else {
-                        MF_UNCHECKED
-                    },
-                MENU_BATTERY_SAVER,
-                w!("Battery Saver"),
             );
             let _ = AppendMenuW(
                 menu,
@@ -2345,6 +2867,7 @@ impl AppShell {
             );
             let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
             let _ = AppendMenuW(menu, MF_STRING, MENU_RESET_POS, w!("Snap Notch to Top Center"));
+            let _ = AppendMenuW(menu, MF_STRING, MENU_WIFI_SETTINGS, w!("Windows Wi-Fi Settings..."));
             let _ = AppendMenuW(menu, MF_STRING, MENU_SOUND_SETTINGS, w!("Windows Sound Settings..."));
             let _ = AppendMenuW(menu, MF_STRING, MENU_BT_SETTINGS, w!("Windows Bluetooth Settings..."));
             let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
@@ -2365,32 +2888,23 @@ impl AppShell {
             let _ = DestroyMenu(menu);
 
             match cmd.0 as usize {
-                MENU_TOGGLE => self.toggle_long_mode(),
+                MENU_TOGGLE => self.toggle_expanded(),
                 MENU_PIN => {
                     self.config.pinned = !self.config.pinned;
                     self.config.save();
                     self.render_and_present();
                 }
                 MENU_EQ_TOGGLE => self.toggle_equalizer(),
-                MENU_BATTERY_SAVER => {
-                    let next = !self.battery.saver_on;
-                    let _ = toggle_battery_saver(next);
-                    self.battery = query_battery_snapshot();
-                    self.wake_vsync();
-                }
                 MENU_AUTOSTART => {
                     let next = !self.autostart_enabled;
                     if set_autostart_enabled(next) {
                         self.autostart_enabled = next;
                     }
                 }
-                MENU_RESET_POS => self.reset_pill_position(),
-                MENU_SOUND_SETTINGS => {
-                    ShellExecuteW(None, w!("open"), w!("ms-settings:sound"), None, None, SW_SHOWNORMAL);
-                }
-                MENU_BT_SETTINGS => {
-                    ShellExecuteW(None, w!("open"), w!("ms-settings:bluetooth"), None, None, SW_SHOWNORMAL);
-                }
+                MENU_RESET_POS => self.reset_notch_position(),
+                MENU_WIFI_SETTINGS => open_settings_uri(w!("ms-settings:network-wifi"), None),
+                MENU_SOUND_SETTINGS => open_settings_uri(w!("ms-settings:sound"), None),
+                MENU_BT_SETTINGS => open_settings_uri(w!("ms-settings:bluetooth"), None),
                 MENU_QUIT => {
                     let _ = DestroyWindow(self.hwnd);
                 }
@@ -2403,6 +2917,9 @@ impl AppShell {
 impl Drop for AppShell {
     fn drop(&mut self) {
         self.bt_scan_stop.store(true, Ordering::Relaxed);
+        self.wifi_connect_cancel.store(true, Ordering::Relaxed);
+        self.clear_wifi_password_state();
+        self.set_esc_hotkey(false);
         self.eq.stop();
         if self.config.eq_crash_guard {
             self.config.eq_crash_guard = false;
@@ -2410,10 +2927,35 @@ impl Drop for AppShell {
         }
         self.remove_tray_icon();
         unsafe {
+            for h in self.power_notifies.drain(..) {
+                let _ = UnregisterPowerSettingNotification(h);
+            }
             let _ = KillTimer(self.hwnd, TIMER_IDLE_POLL);
             let _ = UnregisterHotKey(self.hwnd, HOTKEY_ID_TOGGLE);
             if !self.tray_icon.0.is_null() {
                 let _ = DestroyIcon(self.tray_icon);
+            }
+        }
+    }
+}
+
+fn post_worker_wakeup(hwnd_raw: isize) {
+    unsafe {
+        let _ = PostMessageW(
+            HWND(hwnd_raw as *mut c_void),
+            WM_WORKER_EVENT,
+            WPARAM(0),
+            LPARAM(0),
+        );
+    }
+}
+
+fn open_settings_uri(primary: PCWSTR, fallback: Option<PCWSTR>) {
+    unsafe {
+        let h = ShellExecuteW(None, w!("open"), primary, None, None, SW_SHOWNORMAL);
+        if (h.0 as isize) <= 32 {
+            if let Some(fb) = fallback {
+                let _ = ShellExecuteW(None, w!("open"), fb, None, None, SW_SHOWNORMAL);
             }
         }
     }
@@ -2444,13 +2986,33 @@ pub fn run_app() -> Result<(), String> {
 
         let config = UserConfig::load();
         let screen_w = GetSystemMetrics(SM_CXSCREEN);
-        let screen_h = GetSystemMetrics(SM_CYSCREEN);
         let default_x = (screen_w - phys_w) / 2;
-        let win_x = config
-            .island_x
-            .unwrap_or(default_x)
-            .clamp(-phys_w / 3, (screen_w - phys_w / 2).max(0));
-        let win_y = config.island_y.clamp(0, (screen_h - 120).max(0));
+        let raw_x = config.island_x.unwrap_or(default_x);
+        let raw_y = config.island_y;
+
+        // Validate saved position against currently active monitors (handles unplugged monitors cleanly!)
+        let probe_pt = POINT {
+            x: raw_x + phys_w / 2,
+            y: raw_y + 10,
+        };
+        let hmon = MonitorFromPoint(probe_pt, MONITOR_DEFAULTTONEAREST);
+        let mut mi: MONITORINFO = zeroed();
+        mi.cbSize = size_of::<MONITORINFO>() as u32;
+        let (win_x, win_y) = if GetMonitorInfoW(hmon, &mut mi).as_bool() {
+            let panel_w = ((260.0 + renderer.theme.notch_ear_r * 2.0) * scale).ceil() as i32;
+            (
+                clamp_notch_x_to_monitor(
+                    raw_x,
+                    phys_w,
+                    panel_w,
+                    mi.rcMonitor.left,
+                    mi.rcMonitor.right,
+                ),
+                mi.rcMonitor.top, // Always flush Apple Notch to top bezel of active monitor
+            )
+        } else {
+            (default_x, 0)
+        };
 
         let hwnd = CreateWindowExW(
             WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
@@ -2532,6 +3094,19 @@ unsafe extern "system" fn island_wnd_proc(
             }
             LRESULT(0)
         }
+        WM_POWERBROADCAST => {
+            shell.on_power_broadcast();
+            LRESULT(1)
+        }
+        WM_TIMECHANGE => {
+            shell.on_time_change();
+            LRESULT(0)
+        }
+        WM_DPICHANGED => {
+            let new_dpi = (wparam.0 & 0xFFFF) as u32;
+            shell.handle_dpi_change(new_dpi);
+            LRESULT(0)
+        }
         WM_MOUSEMOVE => {
             let px = (lparam.0 & 0xFFFF) as i16 as i32;
             let py = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
@@ -2582,13 +3157,20 @@ unsafe extern "system" fn island_wnd_proc(
             LRESULT(0)
         }
         WM_HOTKEY => {
-            if wparam.0 as i32 == HOTKEY_ID_TOGGLE {
-                shell.toggle_long_mode();
+            let id = wparam.0 as i32;
+            if id == HOTKEY_ID_TOGGLE {
+                shell.toggle_expanded();
+            } else if id == HOTKEY_ID_ESC {
+                if shell.text_focus != TextFieldFocus::None {
+                    shell.set_text_focus(TextFieldFocus::None);
+                } else {
+                    shell.set_stage(IslandStage::Compact);
+                }
             }
             LRESULT(0)
         }
         WM_TOGGLE_FROM_SECOND_INSTANCE => {
-            shell.set_stage(IslandStage::LongFull, false);
+            shell.set_stage(IslandStage::Expanded);
             LRESULT(0)
         }
         WM_QUIT_INSTANCE => {
@@ -2602,7 +3184,7 @@ unsafe extern "system" fn island_wnd_proc(
         WM_TRAYICON => {
             let evt = (lparam.0 & 0xFFFF) as u32;
             if evt == WM_LBUTTONUP {
-                shell.toggle_long_mode();
+                shell.toggle_expanded();
             } else if evt == WM_RBUTTONUP {
                 shell.show_context_menu();
             }
@@ -2612,7 +3194,10 @@ unsafe extern "system" fn island_wnd_proc(
             if shell.config.island_x.is_none() {
                 let (phys_w, _) = shell.renderer.physical_size();
                 let sw = GetSystemMetrics(SM_CXSCREEN);
-                shell.move_window_to((sw - phys_w) / 2, shell.win_y);
+                shell.move_window_to((sw - phys_w) / 2, 0);
+            } else {
+                let (tw, _, _) = shell.target_geometry();
+                shell.clamp_to_current_monitor(tw);
             }
             LRESULT(0)
         }
@@ -2668,11 +3253,16 @@ fn step_exp(cur: &mut f32, target: f32, speed: f32, dt: f32, eps: f32) -> bool {
 
 fn collect_switch_targets(
     snap: &SystemAudioSnapshot,
+    wifi_radio_on: bool,
     eq_enabled: bool,
     battery_saver: bool,
     hotspot_on: bool,
 ) -> Vec<(String, f32)> {
     let mut out = Vec::with_capacity(10 + snap.apps.len() + snap.bluetooth_devices.len());
+    out.push((
+        String::from("wifi_radio"),
+        if wifi_radio_on { 1.0 } else { 0.0 },
+    ));
     out.push((
         String::from("master_out"),
         if !snap.master_muted { 1.0 } else { 0.0 },
@@ -2682,7 +3272,7 @@ fn collect_switch_targets(
         if !snap.mic_muted { 1.0 } else { 0.0 },
     ));
     out.push((
-        String::from("eq_enabled"),
+        String::from("eq_master"),
         if eq_enabled { 1.0 } else { 0.0 },
     ));
     out.push((
@@ -2699,13 +3289,13 @@ fn collect_switch_targets(
     ));
     for app in &snap.apps {
         out.push((
-            format!("app_{}", app.key),
+            format!("app:{}", app.key),
             if !app.muted { 1.0 } else { 0.0 },
         ));
     }
     for bt in &snap.bluetooth_devices {
         out.push((
-            format!("bt_{}", bt.container_id),
+            format!("bt:{}", bt.container_id),
             if bt.state == BtConnectionState::Connected {
                 1.0
             } else {
@@ -2719,11 +3309,13 @@ fn collect_switch_targets(
 fn seed_switch_anims(
     map: &mut HashMap<String, f32>,
     snap: &SystemAudioSnapshot,
+    wifi_radio_on: bool,
     eq_enabled: bool,
     battery_saver: bool,
     hotspot_on: bool,
 ) {
-    for (k, v) in collect_switch_targets(snap, eq_enabled, battery_saver, hotspot_on) {
+    for (k, v) in collect_switch_targets(snap, wifi_radio_on, eq_enabled, battery_saver, hotspot_on)
+    {
         map.insert(k, v);
     }
 }
@@ -2769,26 +3361,10 @@ fn is_foreground_fullscreen_or_maximized(self_hwnd: HWND) -> bool {
 }
 
 fn open_windows_bt_quick_connect() {
-    unsafe {
-        let h = ShellExecuteW(
-            None,
-            w!("open"),
-            w!("ms-settings-connectabledevices:devicediscovery"),
-            None,
-            None,
-            SW_SHOWNORMAL,
-        );
-        if (h.0 as isize) <= 32 {
-            ShellExecuteW(
-                None,
-                w!("open"),
-                w!("ms-settings:bluetooth"),
-                None,
-                None,
-                SW_SHOWNORMAL,
-            );
-        }
-    }
+    open_settings_uri(
+        w!("ms-settings-connectabledevices:devicediscovery"),
+        Some(w!("ms-settings:bluetooth")),
+    );
 }
 
 unsafe fn create_nyxibel_tray_icon() -> HICON {
@@ -2840,4 +3416,28 @@ unsafe fn create_nyxibel_tray_icon() -> HICON {
     let _ = DeleteObject(color_bmp);
     let _ = DeleteObject(mask_bmp);
     icon
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn drag_threshold_is_strictly_five_pixels() {
+        assert!(!exceeds_drag_threshold(0, 0));
+        assert!(!exceeds_drag_threshold(5, 5));
+        assert!(!exceeds_drag_threshold(-5, 3));
+        assert!(exceeds_drag_threshold(6, 0));
+        assert!(exceeds_drag_threshold(0, -6));
+    }
+
+    #[test]
+    fn multi_monitor_clamp_keeps_panel_inside_left_and_right_monitors() {
+        // Primary monitor 0..1920, canvas 584, active panel 556 (inset = 14)
+        assert_eq!(clamp_notch_x_to_monitor(-200, 584, 556, 0, 1920), -14);
+        assert_eq!(clamp_notch_x_to_monitor(3000, 584, 556, 0, 1920), 1920 - 556 - 14);
+        // Secondary monitor to the left: -1920..0
+        assert_eq!(clamp_notch_x_to_monitor(-2500, 584, 556, -1920, 0), -1920 - 14);
+        assert_eq!(clamp_notch_x_to_monitor(100, 584, 556, -1920, 0), -556 - 14);
+    }
 }

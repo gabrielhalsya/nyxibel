@@ -1,0 +1,2843 @@
+use std::collections::{HashMap, HashSet};
+use std::ffi::c_void;
+use std::mem::{size_of, zeroed, ManuallyDrop};
+use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
+use std::sync::mpsc::{channel, Receiver, Sender};
+use std::sync::{Arc, Condvar, Mutex};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
+
+use windows::core::{w, Interface, HRESULT, PCWSTR};
+use windows::Win32::Foundation::{
+    CloseHandle, COLORREF, HANDLE, HGLOBAL, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM,
+};
+use windows::Win32::Graphics::Direct2D::Common::{
+    D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_PIXEL_FORMAT,
+};
+use windows::Win32::Graphics::Direct2D::{
+    ID2D1Bitmap1, ID2D1Device, ID2D1DeviceContext, ID2D1RenderTarget,
+    D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
+    D2D1_BITMAP_OPTIONS_TARGET, D2D1_BITMAP_PROPERTIES1, D2D1_DEVICE_CONTEXT_OPTIONS_NONE,
+    D2D1_FEATURE_LEVEL_DEFAULT, D2D1_RENDER_TARGET_PROPERTIES, D2D1_RENDER_TARGET_TYPE_DEFAULT,
+    D2D1_RENDER_TARGET_USAGE_NONE, D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE,
+};
+use windows::Win32::Graphics::Direct3D::{
+    D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP, D3D_FEATURE_LEVEL_10_0,
+    D3D_FEATURE_LEVEL_10_1, D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_9_1,
+    D3D_FEATURE_LEVEL_9_2, D3D_FEATURE_LEVEL_9_3,
+};
+use windows::Win32::Graphics::Direct3D11::{
+    D3D11CreateDevice, ID3D11Device, D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+    D3D11_CREATE_DEVICE_SINGLETHREADED, D3D11_SDK_VERSION,
+};
+use windows::Win32::Graphics::DirectComposition::{
+    DCompositionCreateDevice, IDCompositionDevice, IDCompositionTarget, IDCompositionVisual,
+};
+use windows::Win32::Graphics::Dwm::DwmFlush;
+use windows::Win32::Graphics::Dxgi::Common::{
+    DXGI_ALPHA_MODE_PREMULTIPLIED, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC,
+};
+use windows::Win32::Graphics::Dxgi::{
+    IDXGIDevice, IDXGIFactory2, IDXGISurface, IDXGISwapChain1, IDXGISwapChain2, DXGI_PRESENT,
+    DXGI_SCALING_STRETCH, DXGI_SWAP_CHAIN_DESC1,
+    DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT, DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL,
+    DXGI_USAGE_RENDER_TARGET_OUTPUT,
+};
+use windows::Win32::Graphics::Gdi::{
+    CreateBitmap, CreateCompatibleDC, CreateDIBSection, CreateRectRgn, DeleteDC, DeleteObject,
+    GetDC, GetMonitorInfoW, MonitorFromWindow, ReleaseDC, SelectObject, SetWindowRgn, AC_SRC_ALPHA,
+    AC_SRC_OVER, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, BLENDFUNCTION, DIB_RGB_COLORS, HBITMAP, HDC,
+    HGDIOBJ, MONITORINFO, MONITOR_DEFAULTTONEAREST,
+};
+use windows::Win32::Graphics::Imaging::{
+    CLSID_WICImagingFactory, GUID_WICPixelFormat32bppPBGRA, IWICBitmap, IWICImagingFactory,
+    WICBitmapCacheOnDemand, WICBitmapLockRead, WICRect,
+};
+use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
+use windows::Win32::System::DataExchange::{CloseClipboard, GetClipboardData, OpenClipboard};
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Memory::{GlobalLock, GlobalUnlock};
+use windows::Win32::System::Threading::WaitForSingleObject;
+use windows::Win32::UI::HiDpi::GetDpiForSystem;
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    GetAsyncKeyState, GetKeyState, RegisterHotKey, ReleaseCapture, SetCapture, SetFocus,
+    TrackMouseEvent, UnregisterHotKey, MOD_ALT, MOD_NOREPEAT, TME_LEAVE, TRACKMOUSEEVENT,
+    VK_CONTROL,
+};
+use windows::Win32::UI::Shell::{
+    ShellExecuteW, Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE,
+    NOTIFYICONDATAW,
+};
+use windows::Win32::UI::WindowsAndMessaging::{
+    AppendMenuW, CreateIconIndirect, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyIcon,
+    DestroyMenu, DestroyWindow, DispatchMessageW, GetClassNameW, GetCursorPos, GetForegroundWindow,
+    GetMessageW, GetSystemMetrics, GetWindowLongPtrW, GetWindowRect, IsZoomed, KillTimer,
+    LoadCursorW, PostMessageW, PostQuitMessage, RegisterClassExW, RegisterWindowMessageW,
+    SetCursor, SetForegroundWindow, SetTimer, SetWindowLongPtrW, SetWindowPos, ShowWindow,
+    TrackPopupMenu, TranslateMessage, UpdateLayeredWindow, CS_DBLCLKS, CS_HREDRAW, CS_VREDRAW,
+    GWLP_USERDATA, GWL_EXSTYLE, HICON, HTCLIENT, HTTRANSPARENT, ICONINFO, IDC_ARROW, IDC_HAND,
+    MF_CHECKED, MF_SEPARATOR, MF_STRING, MF_UNCHECKED, MSG, SM_CXSCREEN, SM_CYSCREEN,
+    SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SW_SHOWNOACTIVATE,
+    SW_SHOWNORMAL, TPM_BOTTOMALIGN, TPM_LEFTALIGN, TPM_RETURNCMD, ULW_ALPHA, WM_APP, WM_CHAR,
+    WM_CLOSE, WM_DESTROY, WM_DISPLAYCHANGE, WM_HOTKEY, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP,
+    WM_MBUTTONDOWN, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCHITTEST, WM_RBUTTONDOWN, WM_RBUTTONUP,
+    WM_TIMER, WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP,
+    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+};
+
+use crate::config::{is_autostart_enabled, set_autostart_enabled, UserConfig};
+use crate::core::audio::AudioController;
+use crate::core::bluetooth::{
+    pair_new_bluetooth_device_worker, scan_nearby_unpaired_bt_devices,
+    set_bluetooth_device_connected, set_bt_radio_enabled_worker,
+};
+use crate::core::equalizer::{unmute_all_sessions_recovery, EqController, EQ_PRESET_GAINS};
+use crate::core::policy_config::{set_default_input_device, set_default_output_device};
+use crate::core::system::{
+    configure_hotspot_credentials_worker, next_month, prev_month, query_battery_snapshot,
+    query_hotspot_snapshot_worker, set_hotspot_enabled_worker, set_power_mode,
+    toggle_battery_saver, BatterySnapshot, HotspotSnapshot, LocalClock,
+};
+use crate::core::{BtConnectionState, DiscoveredBtDevice, SystemAudioSnapshot};
+pub use crate::installer::{WINDOW_CLASS_NAME, WM_QUIT_INSTANCE};
+
+use super::d2d::{D2dContext, PaintResources};
+use super::renderer::{IslandRenderer, RenderState};
+use super::{
+    ActiveTab, FrameLayout, HitAction, IslandStage, LogicalRect, TextFieldFocus, WheelTarget,
+};
+
+const WM_MOUSELEAVE_MSG: u32 = 0x02A3;
+const WM_TRAYICON: u32 = WM_APP + 10;
+const WM_WORKER_EVENT: u32 = WM_APP + 11;
+pub const WM_TOGGLE_FROM_SECOND_INSTANCE: u32 = WM_APP + 12;
+const WM_VSYNC_TICK: u32 = WM_APP + 14;
+
+const HOTKEY_ID_TOGGLE: i32 = 1;
+const TIMER_IDLE_POLL: usize = 2;
+
+const MENU_TOGGLE: usize = 1001;
+const MENU_PIN: usize = 1002;
+const MENU_EQ_TOGGLE: usize = 1003;
+const MENU_BATTERY_SAVER: usize = 1004;
+const MENU_AUTOSTART: usize = 1005;
+const MENU_RESET_POS: usize = 1006;
+const MENU_SOUND_SETTINGS: usize = 1007;
+const MENU_BT_SETTINGS: usize = 1008;
+const MENU_QUIT: usize = 1009;
+
+const HR_D2DERR_RECREATE_TARGET: HRESULT = HRESULT(0x8899_000Cu32 as i32);
+const HR_DXGI_ERROR_DEVICE_REMOVED: HRESULT = HRESULT(0x887A_0005u32 as i32);
+const HR_DXGI_ERROR_DEVICE_RESET: HRESULT = HRESULT(0x887A_0007u32 as i32);
+const CF_UNICODETEXT_FMT: u32 = 13;
+
+struct VsyncPacer {
+    active: Arc<(Mutex<bool>, Condvar)>,
+    quit: Arc<AtomicBool>,
+    tick_pending: Arc<AtomicBool>,
+    waitable_handle: Arc<AtomicIsize>,
+    handle: Option<JoinHandle<()>>,
+}
+
+impl VsyncPacer {
+    fn new(hwnd: HWND, waitable: HANDLE) -> Self {
+        let active = Arc::new((Mutex::new(false), Condvar::new()));
+        let quit = Arc::new(AtomicBool::new(false));
+        let tick_pending = Arc::new(AtomicBool::new(false));
+        let waitable_handle = Arc::new(AtomicIsize::new(waitable.0 as isize));
+
+        let active_bg = Arc::clone(&active);
+        let quit_bg = Arc::clone(&quit);
+        let pending_bg = Arc::clone(&tick_pending);
+        let waitable_bg = Arc::clone(&waitable_handle);
+        let hwnd_raw = hwnd.0 as isize;
+
+        let handle = thread::spawn(move || {
+            while !quit_bg.load(Ordering::Relaxed) {
+                {
+                    let (lock, cvar) = &*active_bg;
+                    let Ok(mut is_on) = lock.lock() else { break };
+                    while !*is_on && !quit_bg.load(Ordering::Relaxed) {
+                        let Ok(guard) = cvar.wait(is_on) else { return };
+                        is_on = guard;
+                    }
+                }
+                if quit_bg.load(Ordering::Relaxed) {
+                    break;
+                }
+
+                let t0 = Instant::now();
+                let wh = waitable_bg.load(Ordering::Acquire);
+                unsafe {
+                    if wh != 0 {
+                        let _ = WaitForSingleObject(HANDLE(wh as *mut c_void), 25);
+                    } else {
+                        let _ = DwmFlush();
+                    }
+                }
+                let elapsed = t0.elapsed();
+                if elapsed < Duration::from_millis(4) {
+                    thread::sleep(Duration::from_millis(7) - elapsed);
+                }
+
+                if !quit_bg.load(Ordering::Relaxed)
+                    && pending_bg
+                        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+                        .is_ok()
+                {
+                    unsafe {
+                        let _ = PostMessageW(
+                            HWND(hwnd_raw as *mut c_void),
+                            WM_VSYNC_TICK,
+                            WPARAM(0),
+                            LPARAM(0),
+                        );
+                    }
+                }
+            }
+        });
+
+        Self {
+            active,
+            quit,
+            tick_pending,
+            waitable_handle,
+            handle: Some(handle),
+        }
+    }
+
+    fn set_waitable_handle(&self, h: HANDLE) {
+        self.waitable_handle.store(h.0 as isize, Ordering::Release);
+    }
+
+    fn set_active(&self, on: bool) {
+        let (lock, cvar) = &*self.active;
+        if let Ok(mut guard) = lock.lock() {
+            if *guard != on {
+                *guard = on;
+                if on {
+                    cvar.notify_one();
+                }
+            }
+        }
+    }
+
+    fn ack_tick(&self) {
+        self.tick_pending.store(false, Ordering::Release);
+    }
+}
+
+impl Drop for VsyncPacer {
+    fn drop(&mut self) {
+        self.quit.store(true, Ordering::SeqCst);
+        let (lock, cvar) = &*self.active;
+        if let Ok(mut guard) = lock.lock() {
+            *guard = true;
+            cvar.notify_all();
+        }
+        if let Some(h) = self.handle.take() {
+            let _ = h.join();
+        }
+    }
+}
+
+struct DirectCompBackend {
+    _d3d_device: ID3D11Device,
+    swapchain: IDXGISwapChain1,
+    _d2d_device: ID2D1Device,
+    d2d_dc: ID2D1DeviceContext,
+    target_bmp: ID2D1Bitmap1,
+    res: PaintResources,
+    _dcomp_device: IDCompositionDevice,
+    _dcomp_target: IDCompositionTarget,
+    _dcomp_visual: IDCompositionVisual,
+    waitable_handle: HANDLE,
+}
+
+impl Drop for DirectCompBackend {
+    fn drop(&mut self) {
+        unsafe {
+            self.d2d_dc.SetTarget(None);
+            if !self.waitable_handle.0.is_null() {
+                let _ = CloseHandle(self.waitable_handle);
+            }
+        }
+    }
+}
+
+struct WicLayeredBackend {
+    wic_bmp: IWICBitmap,
+    rt: ID2D1RenderTarget,
+    res: PaintResources,
+    mem_dc: HDC,
+    dib_bitmap: HBITMAP,
+    old_obj: HGDIOBJ,
+    dib_ptr: *mut u8,
+    phys_w: i32,
+    phys_h: i32,
+}
+
+impl Drop for WicLayeredBackend {
+    fn drop(&mut self) {
+        unsafe {
+            SelectObject(self.mem_dc, self.old_obj);
+            let _ = DeleteObject(self.dib_bitmap);
+            let _ = DeleteDC(self.mem_dc);
+        }
+    }
+}
+
+enum PresentBackend {
+    DirectComp(DirectCompBackend),
+    WicLayered(WicLayeredBackend),
+}
+
+impl PresentBackend {
+    fn create(
+        hwnd: HWND,
+        ctx: &D2dContext,
+        phys_w: i32,
+        phys_h: i32,
+        scale: f32,
+    ) -> Result<Self, String> {
+        if let Ok(dc) = Self::try_create_direct_comp(hwnd, ctx, phys_w, phys_h, scale) {
+            return Ok(PresentBackend::DirectComp(dc));
+        }
+
+        unsafe {
+            let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
+            let new_ex = (ex & !WS_EX_NOREDIRECTIONBITMAP.0) | WS_EX_LAYERED.0;
+            SetWindowLongPtrW(hwnd, GWL_EXSTYLE, new_ex as isize);
+            let _ = SetWindowRgn(hwnd, None, false);
+            let _ = SetWindowPos(
+                hwnd,
+                None,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+            );
+        }
+        let wic = Self::create_wic_layered(ctx, phys_w, phys_h, scale)?;
+        Ok(PresentBackend::WicLayered(wic))
+    }
+
+    fn try_create_direct_comp(
+        hwnd: HWND,
+        ctx: &D2dContext,
+        phys_w: i32,
+        phys_h: i32,
+        scale: f32,
+    ) -> Result<DirectCompBackend, String> {
+        let levels = [
+            D3D_FEATURE_LEVEL_11_1,
+            D3D_FEATURE_LEVEL_11_0,
+            D3D_FEATURE_LEVEL_10_1,
+            D3D_FEATURE_LEVEL_10_0,
+            D3D_FEATURE_LEVEL_9_3,
+            D3D_FEATURE_LEVEL_9_2,
+            D3D_FEATURE_LEVEL_9_1,
+        ];
+        let flags = D3D11_CREATE_DEVICE_BGRA_SUPPORT | D3D11_CREATE_DEVICE_SINGLETHREADED;
+
+        unsafe {
+            let mut d3d_opt: Option<ID3D11Device> = None;
+            let hw_ok = D3D11CreateDevice(
+                None,
+                D3D_DRIVER_TYPE_HARDWARE,
+                None,
+                flags,
+                Some(&levels),
+                D3D11_SDK_VERSION,
+                Some(&mut d3d_opt),
+                None,
+                None,
+            )
+            .is_ok();
+
+            if !hw_ok || d3d_opt.is_none() {
+                D3D11CreateDevice(
+                    None,
+                    D3D_DRIVER_TYPE_WARP,
+                    None,
+                    flags,
+                    Some(&levels),
+                    D3D11_SDK_VERSION,
+                    Some(&mut d3d_opt),
+                    None,
+                    None,
+                )
+                .map_err(|e| format!("D3D11CreateDevice (HW+WARP) failed: {}", e))?;
+            }
+
+            let d3d_device = d3d_opt.ok_or_else(|| String::from("D3D11 device was None"))?;
+            let dxgi_device: IDXGIDevice = d3d_device
+                .cast()
+                .map_err(|e| format!("Cast IDXGIDevice failed: {}", e))?;
+            let adapter = dxgi_device
+                .GetAdapter()
+                .map_err(|e| format!("GetAdapter failed: {}", e))?;
+            let dxgi_factory: IDXGIFactory2 = adapter
+                .GetParent()
+                .map_err(|e| format!("GetParent IDXGIFactory2 failed: {}", e))?;
+
+            let mut desc = DXGI_SWAP_CHAIN_DESC1 {
+                Width: phys_w.max(1) as u32,
+                Height: phys_h.max(1) as u32,
+                Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                Stereo: false.into(),
+                SampleDesc: DXGI_SAMPLE_DESC {
+                    Count: 1,
+                    Quality: 0,
+                },
+                BufferUsage: DXGI_USAGE_RENDER_TARGET_OUTPUT,
+                BufferCount: 2,
+                Scaling: DXGI_SCALING_STRETCH,
+                SwapEffect: DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL,
+                AlphaMode: DXGI_ALPHA_MODE_PREMULTIPLIED,
+                Flags: DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT.0 as u32,
+            };
+
+            let (swapchain, has_waitable) =
+                match dxgi_factory.CreateSwapChainForComposition(&d3d_device, &desc, None) {
+                    Ok(sc) => (sc, true),
+                    Err(_) => {
+                        desc.Flags = 0;
+                        let sc = dxgi_factory
+                            .CreateSwapChainForComposition(&d3d_device, &desc, None)
+                            .map_err(|e| format!("CreateSwapChainForComposition failed: {}", e))?;
+                        (sc, false)
+                    }
+                };
+
+            let waitable_handle = if has_waitable {
+                if let Ok(sc2) = swapchain.cast::<IDXGISwapChain2>() {
+                    let _ = sc2.SetMaximumFrameLatency(1);
+                    sc2.GetFrameLatencyWaitableObject()
+                } else {
+                    HANDLE::default()
+                }
+            } else {
+                HANDLE::default()
+            };
+
+            let d2d_device = ctx
+                .d2d_factory
+                .CreateDevice(&dxgi_device)
+                .map_err(|e| format!("ID2D1Factory1::CreateDevice failed: {}", e))?;
+            let d2d_dc = d2d_device
+                .CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE)
+                .map_err(|e| format!("CreateDeviceContext failed: {}", e))?;
+
+            let dpi = 96.0 * scale;
+            d2d_dc.SetDpi(dpi, dpi);
+            d2d_dc.SetAntialiasMode(D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+            d2d_dc.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+
+            let surface: IDXGISurface = swapchain
+                .GetBuffer(0)
+                .map_err(|e| format!("SwapChain GetBuffer(0) failed: {}", e))?;
+            let bmp_props = D2D1_BITMAP_PROPERTIES1 {
+                pixelFormat: D2D1_PIXEL_FORMAT {
+                    format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                    alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
+                },
+                dpiX: dpi,
+                dpiY: dpi,
+                bitmapOptions: D2D1_BITMAP_OPTIONS_TARGET | D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
+                colorContext: ManuallyDrop::new(None),
+            };
+            let target_bmp = d2d_dc
+                .CreateBitmapFromDxgiSurface(&surface, Some(&bmp_props))
+                .map_err(|e| format!("CreateBitmapFromDxgiSurface failed: {}", e))?;
+
+            let rt_base: ID2D1RenderTarget = d2d_dc
+                .cast()
+                .map_err(|e| format!("Cast ID2D1RenderTarget failed: {}", e))?;
+            let res = PaintResources::new(&rt_base, &ctx.d2d_factory)?;
+
+            let dcomp_device: IDCompositionDevice = DCompositionCreateDevice(&dxgi_device)
+                .map_err(|e| format!("DCompositionCreateDevice failed: {}", e))?;
+            let dcomp_target = dcomp_device
+                .CreateTargetForHwnd(hwnd, true)
+                .map_err(|e| format!("CreateTargetForHwnd failed: {}", e))?;
+            let dcomp_visual = dcomp_device
+                .CreateVisual()
+                .map_err(|e| format!("CreateVisual failed: {}", e))?;
+            dcomp_visual
+                .SetContent(&swapchain)
+                .map_err(|e| format!("Visual::SetContent failed: {}", e))?;
+            dcomp_target
+                .SetRoot(&dcomp_visual)
+                .map_err(|e| format!("Target::SetRoot failed: {}", e))?;
+            dcomp_device
+                .Commit()
+                .map_err(|e| format!("DComp Commit failed: {}", e))?;
+
+            Ok(DirectCompBackend {
+                _d3d_device: d3d_device,
+                swapchain,
+                _d2d_device: d2d_device,
+                d2d_dc,
+                target_bmp,
+                res,
+                _dcomp_device: dcomp_device,
+                _dcomp_target: dcomp_target,
+                _dcomp_visual: dcomp_visual,
+                waitable_handle,
+            })
+        }
+    }
+
+    fn create_wic_layered(
+        ctx: &D2dContext,
+        phys_w: i32,
+        phys_h: i32,
+        scale: f32,
+    ) -> Result<WicLayeredBackend, String> {
+        unsafe {
+            let wic: IWICImagingFactory =
+                CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)
+                    .map_err(|e| format!("WIC factory failed: {}", e))?;
+            let wic_bmp = wic
+                .CreateBitmap(
+                    phys_w.max(1) as u32,
+                    phys_h.max(1) as u32,
+                    &GUID_WICPixelFormat32bppPBGRA,
+                    WICBitmapCacheOnDemand,
+                )
+                .map_err(|e| format!("WIC CreateBitmap failed: {}", e))?;
+
+            let dpi = 96.0 * scale;
+            let rt_props = D2D1_RENDER_TARGET_PROPERTIES {
+                r#type: D2D1_RENDER_TARGET_TYPE_DEFAULT,
+                pixelFormat: D2D1_PIXEL_FORMAT {
+                    format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                    alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
+                },
+                dpiX: dpi,
+                dpiY: dpi,
+                usage: D2D1_RENDER_TARGET_USAGE_NONE,
+                minLevel: D2D1_FEATURE_LEVEL_DEFAULT,
+            };
+            let rt = ctx
+                .d2d_factory
+                .CreateWicBitmapRenderTarget(&wic_bmp, &rt_props)
+                .map_err(|e| format!("CreateWicBitmapRenderTarget failed: {}", e))?;
+            rt.SetAntialiasMode(D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+            rt.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+            let res = PaintResources::new(&rt, &ctx.d2d_factory)?;
+
+            let screen_dc = GetDC(None);
+            let mem_dc = CreateCompatibleDC(screen_dc);
+            let bmi = BITMAPINFO {
+                bmiHeader: BITMAPINFOHEADER {
+                    biSize: size_of::<BITMAPINFOHEADER>() as u32,
+                    biWidth: phys_w,
+                    biHeight: -phys_h,
+                    biPlanes: 1,
+                    biBitCount: 32,
+                    biCompression: BI_RGB.0,
+                    ..zeroed()
+                },
+                ..zeroed()
+            };
+            let mut dib_bits: *mut c_void = std::ptr::null_mut();
+            let dib_bitmap =
+                CreateDIBSection(screen_dc, &bmi, DIB_RGB_COLORS, &mut dib_bits, None, 0)
+                    .map_err(|e| format!("CreateDIBSection failed: {}", e))?;
+            let old_obj = SelectObject(mem_dc, dib_bitmap);
+            ReleaseDC(None, screen_dc);
+
+            Ok(WicLayeredBackend {
+                wic_bmp,
+                rt,
+                res,
+                mem_dc,
+                dib_bitmap,
+                old_obj,
+                dib_ptr: dib_bits as *mut u8,
+                phys_w,
+                phys_h,
+            })
+        }
+    }
+
+    fn waitable_handle(&self) -> HANDLE {
+        match self {
+            PresentBackend::DirectComp(dc) => dc.waitable_handle,
+            PresentBackend::WicLayered(_) => HANDLE::default(),
+        }
+    }
+
+    fn is_direct_comp(&self) -> bool {
+        matches!(self, PresentBackend::DirectComp(_))
+    }
+}
+
+#[derive(Clone, Debug)]
+enum DragTarget {
+    MasterOutput(LogicalRect),
+    MasterMic(LogicalRect),
+    App { key: String, track: LogicalRect },
+    EqBand { band: usize, track: LogicalRect },
+    MoveIsland {
+        start_screen_x: i32,
+        start_screen_y: i32,
+        orig_win_x: i32,
+        orig_win_y: i32,
+        expand_on_click: bool,
+        right_button: bool,
+        did_drag: bool,
+    },
+}
+
+enum WorkerEvent {
+    BtDeviceDone(String),
+    BtRadioDone,
+    BtScanUpdate(Vec<DiscoveredBtDevice>),
+    BtScanDone,
+    BtPairDone {
+        id: String,
+        result: Result<String, String>,
+    },
+    HotspotQueried(HotspotSnapshot),
+    HotspotOpDone(Result<HotspotSnapshot, String>),
+}
+
+struct AppShell {
+    hwnd: HWND,
+    vsync: VsyncPacer,
+    config: UserConfig,
+    autostart_enabled: bool,
+
+    // Window position & GPU/fallback Direct2D renderer
+    win_x: i32,
+    win_y: i32,
+    renderer: IslandRenderer,
+    backend: PresentBackend,
+    last_rgn_rect: Option<(i32, i32, i32, i32)>,
+
+    // Audio, Equalizer, Calendar, Battery & Hotspot state
+    audio: AudioController,
+    eq: EqController,
+    snapshot: SystemAudioSnapshot,
+    clock: LocalClock,
+    cal_view_year: i32,
+    cal_view_month: u32,
+    battery: BatterySnapshot,
+    hotspot: HotspotSnapshot,
+    hotspot_ssid_input: String,
+    hotspot_pass_input: String,
+    hotspot_show_pass: bool,
+    text_focus: TextFieldFocus,
+    caret_visible: bool,
+    layout: FrameLayout,
+
+    // 3-stage Notch animated state
+    stage: IslandStage,
+    cur_w: f32,
+    cur_h: f32,
+    cur_r: f32,
+    cur_opacity: f32,
+    compact_alpha: f32,
+    hover_alpha: f32,
+    long_alpha: f32,
+    tab_indicator_pos: f32,
+    switch_anims: HashMap<String, f32>,
+    fg_fullscreen_or_maximized: bool,
+    last_tick: Instant,
+    last_device_refresh: Instant,
+    last_audio_poll: Instant,
+
+    // Interaction state
+    active_tab: ActiveTab,
+    scroll_offset: usize,
+    mouse_logical: Option<(f32, f32)>,
+    tracking_mouse_leave: bool,
+    mouse_entered_expanded: bool,
+    stage_changed_at: Instant,
+    hover_enter_at: Option<Instant>,
+    outside_since: Option<Instant>,
+    dragging: Option<DragTarget>,
+
+    // Async Bluetooth & Hotspot worker channel
+    pending_bt: HashMap<String, BtConnectionState>,
+    bt_radio_busy: bool,
+    bt_scanning: bool,
+    bt_scan_stop: Arc<AtomicBool>,
+    discovered_bt: Vec<DiscoveredBtDevice>,
+    worker_tx: Sender<WorkerEvent>,
+    worker_rx: Receiver<WorkerEvent>,
+
+    // System tray
+    tray_icon: HICON,
+    taskbar_created_msg: u32,
+}
+
+impl AppShell {
+    unsafe fn new(
+        hwnd: HWND,
+        renderer: IslandRenderer,
+        mut config: UserConfig,
+        win_x: i32,
+        win_y: i32,
+    ) -> Result<Self, String> {
+        let (phys_w, phys_h) = renderer.physical_size();
+        let backend = PresentBackend::create(hwnd, &renderer.ctx, phys_w, phys_h, renderer.scale)?;
+
+        if config.eq_crash_guard {
+            unmute_all_sessions_recovery();
+            config.eq_crash_guard = false;
+            config.save();
+        }
+
+        let mut eq = EqController::new(config.eq_gains);
+        if config.eq_enabled {
+            config.eq_crash_guard = true;
+            config.save();
+            eq.set_enabled(true);
+        }
+
+        let (worker_tx, worker_rx) = channel();
+        let pending_bt = HashMap::new();
+        let mut audio = AudioController::new();
+        let eq_vols = eq.eq_user_volumes_snapshot();
+        let snapshot = audio.capture_snapshot(true, None, &pending_bt, false, &eq_vols);
+
+        let clock = LocalClock::now();
+        let battery = query_battery_snapshot();
+        let hotspot = HotspotSnapshot::default();
+
+        let fg_fs = is_foreground_fullscreen_or_maximized(hwnd);
+        let init_opacity = if fg_fs { 0.42 } else { 0.97 };
+
+        let cur_w = renderer.theme.compact_w;
+        let cur_h = renderer.theme.compact_h;
+        let cur_r = renderer.theme.compact_radius;
+
+        let mut switch_anims = HashMap::new();
+        seed_switch_anims(
+            &mut switch_anims,
+            &snapshot,
+            config.eq_enabled,
+            battery.saver_on,
+            hotspot.is_on,
+        );
+
+        let tray_icon = create_nyxibel_tray_icon();
+        let taskbar_created_msg = RegisterWindowMessageW(w!("TaskbarCreated"));
+        let autostart_enabled = is_autostart_enabled();
+        let vsync = VsyncPacer::new(hwnd, backend.waitable_handle());
+
+        let mut shell = Self {
+            hwnd,
+            vsync,
+            config,
+            autostart_enabled,
+            win_x,
+            win_y,
+            renderer,
+            backend,
+            last_rgn_rect: None,
+            audio,
+            eq,
+            snapshot,
+            clock,
+            cal_view_year: clock.year,
+            cal_view_month: clock.month,
+            battery,
+            hotspot,
+            hotspot_ssid_input: String::new(),
+            hotspot_pass_input: String::new(),
+            hotspot_show_pass: false,
+            text_focus: TextFieldFocus::None,
+            caret_visible: true,
+            layout: FrameLayout::default(),
+            stage: IslandStage::Compact,
+            cur_w,
+            cur_h,
+            cur_r,
+            cur_opacity: init_opacity,
+            compact_alpha: 1.0,
+            hover_alpha: 0.0,
+            long_alpha: 0.0,
+            tab_indicator_pos: 0.0,
+            switch_anims,
+            fg_fullscreen_or_maximized: fg_fs,
+            last_tick: Instant::now(),
+            last_device_refresh: Instant::now(),
+            last_audio_poll: Instant::now(),
+            active_tab: ActiveTab::Mixer,
+            scroll_offset: 0,
+            mouse_logical: None,
+            tracking_mouse_leave: false,
+            mouse_entered_expanded: false,
+            stage_changed_at: Instant::now(),
+            hover_enter_at: None,
+            outside_since: None,
+            dragging: None,
+            pending_bt,
+            bt_radio_busy: false,
+            bt_scanning: false,
+            bt_scan_stop: Arc::new(AtomicBool::new(false)),
+            discovered_bt: Vec::new(),
+            worker_tx,
+            worker_rx,
+            tray_icon,
+            taskbar_created_msg,
+        };
+
+        let init_rect = shell.renderer.island_rect_for(cur_w, cur_h);
+        shell.apply_hit_region(&init_rect);
+        shell.spawn_hotspot_query();
+        Ok(shell)
+    }
+
+    fn apply_hit_region(&mut self, logical_rect: &LogicalRect) {
+        if !self.backend.is_direct_comp() {
+            return;
+        }
+        let s = self.renderer.scale;
+        let (phys_w, phys_h) = self.renderer.physical_size();
+        let ear_pad = self.renderer.theme.notch_ear_r + 4.0;
+        let l = (((logical_rect.x - ear_pad) * s).floor() as i32).clamp(0, phys_w);
+        let t = (((logical_rect.y) * s).floor() as i32).clamp(0, phys_h);
+        let r = (((logical_rect.x + logical_rect.w + ear_pad) * s).ceil() as i32).clamp(0, phys_w);
+        let b = (((logical_rect.y + logical_rect.h + 5.0) * s).ceil() as i32).clamp(0, phys_h);
+        let next = (l, t, r, b);
+        if self.last_rgn_rect == Some(next) {
+            return;
+        }
+        unsafe {
+            let hrgn = CreateRectRgn(l, t, r, b);
+            if !hrgn.0.is_null() {
+                if SetWindowRgn(self.hwnd, hrgn, false) == 0 {
+                    let _ = DeleteObject(hrgn);
+                } else {
+                    self.last_rgn_rect = Some(next);
+                }
+            }
+        }
+    }
+
+    /// Toggles keyboard activation safely: only removes `WS_EX_NOACTIVATE` while actively typing in Hotspot fields!
+    fn set_text_focus(&mut self, next: TextFieldFocus) {
+        if self.text_focus == next {
+            return;
+        }
+        let was_typing = self.text_focus != TextFieldFocus::None;
+        let now_typing = next != TextFieldFocus::None;
+        self.text_focus = next;
+        self.caret_visible = true;
+
+        if was_typing != now_typing {
+            unsafe {
+                let ex = GetWindowLongPtrW(self.hwnd, GWL_EXSTYLE) as u32;
+                let new_ex = if now_typing {
+                    ex & !WS_EX_NOACTIVATE.0
+                } else {
+                    ex | WS_EX_NOACTIVATE.0
+                };
+                SetWindowLongPtrW(self.hwnd, GWL_EXSTYLE, new_ex as isize);
+                if now_typing {
+                    let _ = SetForegroundWindow(self.hwnd);
+                    let _ = SetFocus(self.hwnd);
+                }
+            }
+        }
+        self.render_and_present();
+    }
+
+    fn wake_vsync(&mut self) {
+        self.last_tick = Instant::now();
+        self.vsync.set_active(true);
+    }
+
+    fn target_geometry(&self) -> (f32, f32, f32) {
+        let t = &self.renderer.theme;
+        match self.stage {
+            IslandStage::Compact => (t.compact_w, t.compact_h, t.compact_radius),
+            IslandStage::HoverMixer => (
+                t.hover_w,
+                self.renderer.hover_target_height(self.snapshot.apps.len()),
+                t.hover_radius,
+            ),
+            IslandStage::LongFull => (t.long_w, t.long_h, t.long_radius),
+        }
+    }
+
+    fn target_opacity(&self) -> f32 {
+        if self.stage == IslandStage::Compact
+            && self.mouse_logical.is_none()
+            && self.dragging.is_none()
+            && self.fg_fullscreen_or_maximized
+        {
+            0.42
+        } else {
+            0.97
+        }
+    }
+
+    fn current_island_rect(&self) -> LogicalRect {
+        self.renderer.island_rect_for(self.cur_w, self.cur_h)
+    }
+
+    fn set_stage(&mut self, next: IslandStage, from_pointer: bool) {
+        if self.stage == next {
+            return;
+        }
+        if next != IslandStage::LongFull {
+            self.set_text_focus(TextFieldFocus::None);
+        }
+        let prev = self.stage;
+        self.stage = next;
+        self.stage_changed_at = Instant::now();
+        self.hover_enter_at = None;
+        self.outside_since = None;
+
+        if next == IslandStage::LongFull {
+            self.scroll_offset = 0;
+            self.clock = LocalClock::now();
+            self.battery = query_battery_snapshot();
+            self.mouse_entered_expanded = from_pointer
+                || self.mouse_logical.is_some_and(|(mx, my)| {
+                    let (tw, th, _) = self.target_geometry();
+                    self.renderer.island_rect_for(tw, th).contains(mx, my)
+                });
+            self.refresh_snapshot(true);
+            if self.active_tab == ActiveTab::System {
+                self.spawn_hotspot_query();
+            }
+        } else if next == IslandStage::HoverMixer {
+            self.clock = LocalClock::now();
+            self.refresh_snapshot(false);
+        } else {
+            self.mouse_entered_expanded = false;
+            self.dragging = None;
+        }
+
+        let (tw, th, _) = self.target_geometry();
+        let grew = matches!(
+            (prev, next),
+            (IslandStage::Compact, IslandStage::HoverMixer | IslandStage::LongFull)
+                | (IslandStage::HoverMixer, IslandStage::LongFull)
+        );
+        if grew {
+            let target_rect = self.renderer.island_rect_for(tw, th);
+            self.apply_hit_region(&target_rect);
+        }
+
+        self.wake_vsync();
+    }
+
+    fn toggle_long_mode(&mut self) {
+        if self.stage == IslandStage::LongFull {
+            self.set_stage(IslandStage::Compact, false);
+        } else {
+            self.set_stage(IslandStage::LongFull, false);
+        }
+    }
+
+    fn refresh_snapshot(&mut self, include_devices_and_bt: bool) {
+        if include_devices_and_bt {
+            self.last_device_refresh = Instant::now();
+        }
+        self.last_audio_poll = Instant::now();
+        let eq_vols = self.eq.eq_user_volumes_snapshot();
+        self.snapshot = self.audio.capture_snapshot(
+            include_devices_and_bt,
+            Some(&self.snapshot),
+            &self.pending_bt,
+            self.bt_radio_busy,
+            &eq_vols,
+        );
+        if self.stage == IslandStage::HoverMixer {
+            let (tw, th, _) = self.target_geometry();
+            let rect = self.renderer.island_rect_for(tw, th);
+            self.apply_hit_region(&rect);
+        }
+    }
+
+    fn recreate_backend_after_device_loss(&mut self) {
+        let (phys_w, phys_h) = self.renderer.physical_size();
+        self.vsync.set_waitable_handle(HANDLE::default());
+        if let Ok(new_backend) = PresentBackend::create(
+            self.hwnd,
+            &self.renderer.ctx,
+            phys_w,
+            phys_h,
+            self.renderer.scale,
+        ) {
+            self.vsync.set_waitable_handle(new_backend.waitable_handle());
+            self.backend = new_backend;
+            self.last_rgn_rect = None;
+            let (tw, th, _) = self.target_geometry();
+            let rect = self.renderer.island_rect_for(tw, th);
+            self.apply_hit_region(&rect);
+        }
+    }
+
+    fn render_and_present(&mut self) {
+        let state = RenderState {
+            stage: self.stage,
+            cur_w: self.cur_w,
+            cur_h: self.cur_h,
+            cur_r: self.cur_r,
+            opacity: self.cur_opacity,
+            compact_alpha: self.compact_alpha,
+            hover_alpha: self.hover_alpha,
+            long_alpha: self.long_alpha,
+            tab_indicator_pos: self.tab_indicator_pos,
+            pinned: self.config.pinned,
+            active_tab: self.active_tab,
+            scroll_offset: self.scroll_offset,
+            mouse_logical: self.mouse_logical,
+            eq_enabled: self.config.eq_enabled,
+            eq_unsupported_os: self.eq.is_loopback_unsupported(),
+            eq_active_streams: self.eq.active_stream_count(),
+            eq_gains: self.config.eq_gains,
+            eq_preset: self.config.eq_preset,
+            bt_scanning: self.bt_scanning,
+            discovered_bt: &self.discovered_bt,
+            clock: self.clock,
+            cal_view_year: self.cal_view_year,
+            cal_view_month: self.cal_view_month,
+            battery: &self.battery,
+            hotspot: &self.hotspot,
+            hotspot_ssid_input: &self.hotspot_ssid_input,
+            hotspot_pass_input: &self.hotspot_pass_input,
+            hotspot_show_pass: self.hotspot_show_pass,
+            text_focus: self.text_focus,
+            caret_visible: self.caret_visible,
+            switch_anims: &self.switch_anims,
+        };
+
+        let mut need_recreate = false;
+
+        match &self.backend {
+            PresentBackend::DirectComp(dc) => unsafe {
+                dc.d2d_dc.SetTarget(&dc.target_bmp);
+                dc.d2d_dc.BeginDraw();
+                if let Ok(rt_base) = dc.d2d_dc.cast::<ID2D1RenderTarget>() {
+                    self.layout = self
+                        .renderer
+                        .render(&rt_base, &dc.res, &self.snapshot, &state);
+                }
+                let end_res = dc.d2d_dc.EndDraw(None, None);
+                dc.d2d_dc.SetTarget(None);
+
+                let present_hr = dc.swapchain.Present(1, DXGI_PRESENT(0));
+                if let Err(err) = end_res {
+                    if err.code() == HR_D2DERR_RECREATE_TARGET {
+                        need_recreate = true;
+                    }
+                }
+                if present_hr == HR_DXGI_ERROR_DEVICE_REMOVED
+                    || present_hr == HR_DXGI_ERROR_DEVICE_RESET
+                {
+                    need_recreate = true;
+                }
+            },
+            PresentBackend::WicLayered(wic) => unsafe {
+                wic.rt.BeginDraw();
+                self.layout = self
+                    .renderer
+                    .render(&wic.rt, &wic.res, &self.snapshot, &state);
+                if wic.rt.EndDraw(None, None).is_ok() {
+                    let rc = WICRect {
+                        X: 0,
+                        Y: 0,
+                        Width: wic.phys_w,
+                        Height: wic.phys_h,
+                    };
+                    if let Ok(lock) = wic.wic_bmp.Lock(&rc, WICBitmapLockRead.0 as u32) {
+                        let mut buf_size = 0u32;
+                        let mut data_ptr: *mut u8 = std::ptr::null_mut();
+                        if lock.GetDataPointer(&mut buf_size, &mut data_ptr).is_ok()
+                            && !data_ptr.is_null()
+                        {
+                            let expected = (wic.phys_w * wic.phys_h * 4) as usize;
+                            let copy_len = expected.min(buf_size as usize);
+                            std::ptr::copy_nonoverlapping(data_ptr, wic.dib_ptr, copy_len);
+                        }
+                    }
+                    let pt_dst = POINT {
+                        x: self.win_x,
+                        y: self.win_y,
+                    };
+                    let sz = SIZE {
+                        cx: wic.phys_w,
+                        cy: wic.phys_h,
+                    };
+                    let pt_src = POINT { x: 0, y: 0 };
+                    let blend = BLENDFUNCTION {
+                        BlendOp: AC_SRC_OVER as u8,
+                        BlendFlags: 0,
+                        SourceConstantAlpha: 255,
+                        AlphaFormat: AC_SRC_ALPHA as u8,
+                    };
+                    let _ = UpdateLayeredWindow(
+                        self.hwnd,
+                        None,
+                        Some(&pt_dst),
+                        Some(&sz),
+                        wic.mem_dc,
+                        Some(&pt_src),
+                        COLORREF(0),
+                        Some(&blend),
+                        ULW_ALPHA,
+                    );
+                }
+            },
+        }
+
+        if need_recreate {
+            self.recreate_backend_after_device_loss();
+        }
+    }
+
+    fn move_window_to(&mut self, x: i32, y: i32) {
+        self.win_x = x;
+        self.win_y = y;
+        if self.backend.is_direct_comp() {
+            unsafe {
+                let _ = SetWindowPos(
+                    self.hwnd,
+                    None,
+                    self.win_x,
+                    self.win_y,
+                    0,
+                    0,
+                    SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+                );
+            }
+        } else {
+            self.render_and_present();
+        }
+    }
+
+    fn on_vsync_tick(&mut self) {
+        self.vsync.ack_tick();
+
+        let now = Instant::now();
+        let dt = now.duration_since(self.last_tick).as_secs_f32().clamp(0.001, 0.05);
+        self.last_tick = now;
+
+        // 1. Delayed hover promotion (Compact Notch -> Hover Quick-Notch after 75ms)
+        if self.stage == IslandStage::Compact && self.dragging.is_none() {
+            if let Some(entered) = self.hover_enter_at {
+                if entered.elapsed() >= Duration::from_millis(75) {
+                    if self
+                        .mouse_logical
+                        .is_some_and(|(mx, my)| self.current_island_rect().contains(mx, my))
+                    {
+                        self.set_stage(IslandStage::HoverMixer, true);
+                    } else {
+                        self.hover_enter_at = None;
+                    }
+                }
+            }
+        }
+
+        // 2. Grace collapse (never auto-collapse while user is typing in Hotspot fields!)
+        if self.dragging.is_none() && self.text_focus == TextFieldFocus::None {
+            match self.stage {
+                IslandStage::HoverMixer => {
+                    if let Some(since) = self.outside_since {
+                        if since.elapsed() >= Duration::from_millis(180) {
+                            self.set_stage(IslandStage::Compact, false);
+                        }
+                    }
+                }
+                IslandStage::LongFull if !self.config.pinned => {
+                    if self.mouse_entered_expanded {
+                        if let Some(since) = self.outside_since {
+                            if since.elapsed() >= Duration::from_millis(300) {
+                                self.set_stage(IslandStage::Compact, false);
+                            }
+                        }
+                    } else if self.stage_changed_at.elapsed() >= Duration::from_millis(350) {
+                        let l_down = unsafe { (GetAsyncKeyState(0x01) as u16 & 0x8000) != 0 };
+                        let r_down = unsafe { (GetAsyncKeyState(0x02) as u16 & 0x8000) != 0 };
+                        if l_down || r_down {
+                            let mut pt = POINT::default();
+                            if unsafe { GetCursorPos(&mut pt).is_ok() } {
+                                let lx = (pt.x - self.win_x) as f32 / self.renderer.scale;
+                                let ly = (pt.y - self.win_y) as f32 / self.renderer.scale;
+                                if !self.current_island_rect().contains(lx, ly) {
+                                    self.set_stage(IslandStage::Compact, false);
+                                }
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        // 3. Periodic audio refresh while open
+        if self.stage != IslandStage::Compact
+            && self.dragging.is_none()
+            && self.last_audio_poll.elapsed() >= Duration::from_millis(300)
+        {
+            let refresh_devs = self.last_device_refresh.elapsed() >= Duration::from_millis(1800);
+            self.refresh_snapshot(refresh_devs);
+        }
+
+        // 4. Advance critically-damped smooth exponential springs
+        let (tw, th, tr) = self.target_geometry();
+        let top = self.target_opacity();
+        let t_compact = if self.stage == IslandStage::Compact { 1.0 } else { 0.0 };
+        let t_hover = if self.stage == IslandStage::HoverMixer { 1.0 } else { 0.0 };
+        let t_long = if self.stage == IslandStage::LongFull { 1.0 } else { 0.0 };
+        let t_tab = self.active_tab.index() as f32;
+
+        let mut animating = false;
+        animating |= step_exp(&mut self.cur_w, tw, 18.0, dt, 0.15);
+        animating |= step_exp(&mut self.cur_h, th, 18.0, dt, 0.15);
+        animating |= step_exp(&mut self.cur_r, tr, 18.0, dt, 0.12);
+        animating |= step_exp(&mut self.cur_opacity, top, 12.0, dt, 0.003);
+        animating |= step_exp(&mut self.compact_alpha, t_compact, 22.0, dt, 0.004);
+        animating |= step_exp(&mut self.hover_alpha, t_hover, 22.0, dt, 0.004);
+        animating |= step_exp(&mut self.long_alpha, t_long, 20.0, dt, 0.004);
+        animating |= step_exp(&mut self.tab_indicator_pos, t_tab, 20.0, dt, 0.003);
+
+        let targets = collect_switch_targets(
+            &self.snapshot,
+            self.config.eq_enabled,
+            self.battery.saver_on,
+            self.hotspot.is_on,
+        );
+        for (key, target_val) in targets {
+            let entry = self.switch_anims.entry(key).or_insert(target_val);
+            animating |= step_exp(entry, target_val, 24.0, dt, 0.004);
+        }
+
+        self.render_and_present();
+
+        if !animating {
+            let settled_rect = self.renderer.island_rect_for(tw, th);
+            self.apply_hit_region(&settled_rect);
+        }
+
+        let needs_watch = animating
+            || self.hover_enter_at.is_some()
+            || (self.outside_since.is_some() && self.text_focus == TextFieldFocus::None)
+            || self.dragging.is_some()
+            || (self.stage == IslandStage::LongFull
+                && !self.config.pinned
+                && !self.mouse_entered_expanded
+                && self.text_focus == TextFieldFocus::None);
+
+        if !needs_watch {
+            self.vsync.set_active(false);
+        }
+    }
+
+    fn on_idle_poll(&mut self) {
+        let prev_fs = self.fg_fullscreen_or_maximized;
+        self.fg_fullscreen_or_maximized = is_foreground_fullscreen_or_maximized(self.hwnd);
+
+        let prev_clock = self.clock;
+        self.clock = LocalClock::now();
+
+        let prev_bat_pct = self.battery.percent;
+        let prev_bat_saver = self.battery.saver_on;
+        let prev_bat_chg = self.battery.charging;
+        if self.stage == IslandStage::LongFull || self.clock.second % 5 == 0 {
+            self.battery = query_battery_snapshot();
+        }
+
+        let mut caret_changed = false;
+        if self.text_focus != TextFieldFocus::None {
+            self.caret_visible = !self.caret_visible;
+            caret_changed = true;
+        }
+
+        let prev_vol = (self.snapshot.master_volume * 100.0).round() as i32;
+        let prev_muted = self.snapshot.master_muted;
+        let prev_out = self.snapshot.active_output_name.clone();
+        let prev_bt_conn = self
+            .snapshot
+            .bluetooth_devices
+            .iter()
+            .filter(|b| b.state == BtConnectionState::Connected)
+            .count();
+
+        let refresh_devs = self.last_device_refresh.elapsed() >= Duration::from_secs(3);
+        self.refresh_snapshot(refresh_devs);
+
+        let new_vol = (self.snapshot.master_volume * 100.0).round() as i32;
+        let new_bt_conn = self
+            .snapshot
+            .bluetooth_devices
+            .iter()
+            .filter(|b| b.state == BtConnectionState::Connected)
+            .count();
+
+        let clock_changed = if self.stage == IslandStage::LongFull
+            && self.active_tab == ActiveTab::Calendar
+        {
+            prev_clock.second != self.clock.second
+        } else {
+            prev_clock.minute != self.clock.minute
+        };
+
+        let bat_changed = prev_bat_pct != self.battery.percent
+            || prev_bat_saver != self.battery.saver_on
+            || prev_bat_chg != self.battery.charging;
+
+        let state_changed = prev_fs != self.fg_fullscreen_or_maximized
+            || prev_vol != new_vol
+            || prev_muted != self.snapshot.master_muted
+            || prev_out != self.snapshot.active_output_name
+            || prev_bt_conn != new_bt_conn
+            || clock_changed
+            || bat_changed
+            || caret_changed
+            || self.stage != IslandStage::Compact;
+
+        if state_changed {
+            if prev_fs != self.fg_fullscreen_or_maximized || prev_bat_saver != self.battery.saver_on
+            {
+                self.wake_vsync();
+            } else {
+                self.render_and_present();
+            }
+        }
+    }
+
+    fn hit_test_action(&self, lx: f32, ly: f32) -> Option<HitAction> {
+        for hz in self.layout.hits.iter().rev() {
+            if hz.rect.contains(lx, ly) {
+                return Some(hz.action.clone());
+            }
+        }
+        None
+    }
+
+    fn wheel_target_at(&self, lx: f32, ly: f32) -> Option<WheelTarget> {
+        for wz in self.layout.wheels.iter().rev() {
+            if wz.rect.contains(lx, ly) {
+                return Some(wz.target.clone());
+            }
+        }
+        None
+    }
+
+    fn update_cursor(&self, lx: f32, ly: f32) {
+        let interactive = self.hit_test_action(lx, ly).is_some();
+        unsafe {
+            if let Ok(cur) = LoadCursorW(None, if interactive { IDC_HAND } else { IDC_ARROW }) {
+                SetCursor(cur);
+            }
+        }
+    }
+
+    fn on_mouse_move(&mut self, px: i32, py: i32) {
+        if !self.tracking_mouse_leave {
+            let mut tme = TRACKMOUSEEVENT {
+                cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
+                dwFlags: TME_LEAVE,
+                hwndTrack: self.hwnd,
+                dwHoverTime: 0,
+            };
+            unsafe {
+                let _ = TrackMouseEvent(&mut tme);
+            }
+            self.tracking_mouse_leave = true;
+        }
+
+        let lx = px as f32 / self.renderer.scale;
+        let ly = py as f32 / self.renderer.scale;
+
+        if let Some(drag) = self.dragging.clone() {
+            self.handle_drag_move(drag, lx, ly);
+            return;
+        }
+
+        let inside = self.current_island_rect().contains(lx, ly);
+        if inside {
+            self.mouse_logical = Some((lx, ly));
+            self.outside_since = None;
+            if self.stage == IslandStage::LongFull {
+                self.mouse_entered_expanded = true;
+            } else if self.stage == IslandStage::Compact && self.hover_enter_at.is_none() {
+                self.hover_enter_at = Some(Instant::now());
+            }
+            self.update_cursor(lx, ly);
+            self.wake_vsync();
+        } else {
+            self.mouse_logical = None;
+            self.hover_enter_at = None;
+            if self.stage != IslandStage::Compact && self.outside_since.is_none() {
+                self.outside_since = Some(Instant::now());
+                self.wake_vsync();
+            } else if self.fg_fullscreen_or_maximized {
+                self.wake_vsync();
+            }
+        }
+    }
+
+    fn on_mouse_leave(&mut self) {
+        self.tracking_mouse_leave = false;
+        self.mouse_logical = None;
+        self.hover_enter_at = None;
+        if self.dragging.is_none() {
+            if self.stage != IslandStage::Compact {
+                self.outside_since = Some(Instant::now());
+            }
+            self.wake_vsync();
+        }
+    }
+
+    fn handle_drag_move(&mut self, drag: DragTarget, lx: f32, ly: f32) {
+        match drag {
+            DragTarget::MasterOutput(track) => {
+                let v = track.normalized_x(lx);
+                let _ = AudioController::set_master_volume(v);
+                self.snapshot.master_volume = v;
+                if self.snapshot.master_muted && v > 0.01 {
+                    let _ = AudioController::set_master_mute(false);
+                    self.snapshot.master_muted = false;
+                }
+                self.render_and_present();
+            }
+            DragTarget::MasterMic(track) => {
+                let v = track.normalized_x(lx);
+                let _ = AudioController::set_mic_volume(v);
+                self.snapshot.mic_volume = v;
+                if self.snapshot.mic_muted && v > 0.01 {
+                    let _ = AudioController::set_mic_mute(false);
+                    self.snapshot.mic_muted = false;
+                }
+                self.render_and_present();
+            }
+            DragTarget::App { key, track } => {
+                let v = track.normalized_x(lx);
+                if let Some(app) = self.snapshot.apps.iter_mut().find(|a| a.key == key) {
+                    app.volume = v;
+                    let handled_by_eq = self.eq.is_enabled()
+                        && app.pid != 0
+                        && self.eq.set_user_pid_volume(app.pid, v);
+                    if !handled_by_eq {
+                        let _ = self.audio.set_app_volume(&key, v);
+                    }
+                }
+                self.render_and_present();
+            }
+            DragTarget::EqBand { band, track } => {
+                if band < 5 {
+                    let db = (track.normalized_y_up(ly) * 24.0 - 12.0).clamp(-12.0, 12.0);
+                    let snapped = if db.abs() < 0.4 {
+                        0.0
+                    } else {
+                        (db * 2.0).round() * 0.5
+                    };
+                    self.config.eq_gains[band] = snapped;
+                    self.config.eq_preset = usize::MAX;
+                    self.eq.set_gains(self.config.eq_gains);
+                    self.render_and_present();
+                }
+            }
+            DragTarget::MoveIsland {
+                start_screen_x,
+                start_screen_y,
+                orig_win_x,
+                orig_win_y,
+                expand_on_click,
+                right_button,
+                mut did_drag,
+            } => {
+                let mut pt = POINT::default();
+                if unsafe { GetCursorPos(&mut pt).is_ok() } {
+                    let dx = pt.x - start_screen_x;
+                    let dy = pt.y - start_screen_y;
+                    if !did_drag && (dx.abs() > 5 || dy.abs() > 5) {
+                        did_drag = true;
+                        self.hover_enter_at = None;
+                    }
+                    if did_drag {
+                        let (phys_w, _) = self.renderer.physical_size();
+                        let sw = unsafe { GetSystemMetrics(SM_CXSCREEN) };
+                        let sh = unsafe { GetSystemMetrics(SM_CYSCREEN) };
+                        let nx = (orig_win_x + dx).clamp(-phys_w / 3, (sw - phys_w / 2).max(0));
+                        let raw_y = (orig_win_y + dy).clamp(0, (sh - 60).max(0));
+                        // Magnetically snap flush to top bezel (Notch y = 0) when within 28px of top edge
+                        let ny = if raw_y <= 28 { 0 } else { raw_y };
+                        self.dragging = Some(DragTarget::MoveIsland {
+                            start_screen_x,
+                            start_screen_y,
+                            orig_win_x,
+                            orig_win_y,
+                            expand_on_click,
+                            right_button,
+                            did_drag,
+                        });
+                        self.move_window_to(nx, ny);
+                    }
+                }
+            }
+        }
+    }
+
+    fn on_lbutton_down(&mut self, px: i32, py: i32) {
+        let lx = px as f32 / self.renderer.scale;
+        let ly = py as f32 / self.renderer.scale;
+        self.mouse_logical = Some((lx, ly));
+
+        let Some(action) = self.hit_test_action(lx, ly) else {
+            self.set_text_focus(TextFieldFocus::None);
+            if self.stage == IslandStage::HoverMixer && self.current_island_rect().contains(lx, ly)
+            {
+                self.begin_move_drag(true, false);
+            }
+            return;
+        };
+
+        if !matches!(
+            action,
+            HitAction::FocusHotspotSsid
+                | HitAction::FocusHotspotPass
+                | HitAction::ToggleShowHotspotPass
+        ) {
+            self.set_text_focus(TextFieldFocus::None);
+        }
+
+        match action {
+            HitAction::CompactPillBody => {
+                self.begin_move_drag(true, false);
+            }
+            HitAction::IslandDragHeader => {
+                self.begin_move_drag(false, false);
+            }
+            HitAction::ExpandToLongMode => {
+                self.set_stage(IslandStage::LongFull, true);
+            }
+            HitAction::TogglePin => {
+                self.config.pinned = !self.config.pinned;
+                self.config.save();
+                self.render_and_present();
+            }
+            HitAction::CollapseToCompact => {
+                self.set_stage(IslandStage::Compact, false);
+            }
+            HitAction::MasterMuteToggle => {
+                let next = !self.snapshot.master_muted;
+                let _ = AudioController::set_master_mute(next);
+                self.snapshot.master_muted = next;
+                self.wake_vsync();
+            }
+            HitAction::MasterSlider(track) => {
+                let v = track.normalized_x(lx);
+                let _ = AudioController::set_master_volume(v);
+                self.snapshot.master_volume = v;
+                if self.snapshot.master_muted && v > 0.01 {
+                    let _ = AudioController::set_master_mute(false);
+                    self.snapshot.master_muted = false;
+                }
+                self.dragging = Some(DragTarget::MasterOutput(track));
+                unsafe { SetCapture(self.hwnd) };
+                self.render_and_present();
+            }
+            HitAction::MicMuteToggle => {
+                let next = !self.snapshot.mic_muted;
+                let _ = AudioController::set_mic_mute(next);
+                self.snapshot.mic_muted = next;
+                self.wake_vsync();
+            }
+            HitAction::MicSlider(track) => {
+                let v = track.normalized_x(lx);
+                let _ = AudioController::set_mic_volume(v);
+                self.snapshot.mic_volume = v;
+                if self.snapshot.mic_muted && v > 0.01 {
+                    let _ = AudioController::set_mic_mute(false);
+                    self.snapshot.mic_muted = false;
+                }
+                self.dragging = Some(DragTarget::MasterMic(track));
+                unsafe { SetCapture(self.hwnd) };
+                self.render_and_present();
+            }
+            HitAction::SelectTab(tab) => {
+                self.active_tab = tab;
+                self.scroll_offset = 0;
+                match tab {
+                    ActiveTab::Devices | ActiveTab::Bluetooth => self.refresh_snapshot(true),
+                    ActiveTab::Calendar => {
+                        self.clock = LocalClock::now();
+                        self.battery = query_battery_snapshot();
+                    }
+                    ActiveTab::System => {
+                        self.battery = query_battery_snapshot();
+                        self.spawn_hotspot_query();
+                    }
+                    _ => {}
+                }
+                self.wake_vsync();
+            }
+            HitAction::AppMuteToggle(key) => {
+                if let Some(app) = self.snapshot.apps.iter_mut().find(|a| a.key == key) {
+                    let next = !app.muted;
+                    app.muted = next;
+                    let _ = self.audio.set_app_mute(&key, next);
+                    self.wake_vsync();
+                }
+            }
+            HitAction::AppSlider { key, track } => {
+                let v = track.normalized_x(lx);
+                if let Some(app) = self.snapshot.apps.iter_mut().find(|a| a.key == key) {
+                    app.volume = v;
+                    let handled_by_eq = self.eq.is_enabled()
+                        && app.pid != 0
+                        && self.eq.set_user_pid_volume(app.pid, v);
+                    if !handled_by_eq {
+                        let _ = self.audio.set_app_volume(&key, v);
+                    }
+                }
+                self.dragging = Some(DragTarget::App { key, track });
+                unsafe { SetCapture(self.hwnd) };
+                self.render_and_present();
+            }
+            HitAction::SelectOutput(id) => {
+                let _ = set_default_output_device(&id);
+                self.refresh_snapshot(true);
+                self.wake_vsync();
+            }
+            HitAction::SelectInput(id) => {
+                let _ = set_default_input_device(&id);
+                self.refresh_snapshot(true);
+                self.wake_vsync();
+            }
+            HitAction::EqToggle => {
+                self.toggle_equalizer();
+            }
+            HitAction::EqSelectPreset(idx) => {
+                if idx < EQ_PRESET_GAINS.len() {
+                    self.config.eq_preset = idx;
+                    self.config.eq_gains = EQ_PRESET_GAINS[idx];
+                    self.eq.set_gains(self.config.eq_gains);
+                    if idx != 0 && !self.config.eq_enabled {
+                        self.config.eq_enabled = true;
+                        self.config.eq_crash_guard = true;
+                        self.eq.set_enabled(true);
+                    }
+                    self.config.save();
+                    self.wake_vsync();
+                }
+            }
+            HitAction::EqBandSlider { band, track } => {
+                if band < 5 {
+                    let db = (track.normalized_y_up(ly) * 24.0 - 12.0).clamp(-12.0, 12.0);
+                    let snapped = if db.abs() < 0.4 {
+                        0.0
+                    } else {
+                        (db * 2.0).round() * 0.5
+                    };
+                    self.config.eq_gains[band] = snapped;
+                    self.config.eq_preset = usize::MAX;
+                    self.eq.set_gains(self.config.eq_gains);
+                    if !self.config.eq_enabled && snapped.abs() > 0.1 {
+                        self.config.eq_enabled = true;
+                        self.config.eq_crash_guard = true;
+                        self.eq.set_enabled(true);
+                    }
+                    self.dragging = Some(DragTarget::EqBand { band, track });
+                    unsafe { SetCapture(self.hwnd) };
+                    self.wake_vsync();
+                }
+            }
+            HitAction::ToggleBtRadio => {
+                self.spawn_bt_radio_toggle();
+            }
+            HitAction::ToggleBluetooth(cid) => {
+                self.spawn_bt_device_toggle(&cid);
+            }
+            HitAction::StartOrStopBtScan => {
+                self.toggle_bt_scan();
+            }
+            HitAction::PairNewBtDevice(aep_id) => {
+                self.spawn_bt_pair(&aep_id);
+            }
+            HitAction::OpenWinQuickConnect => {
+                open_windows_bt_quick_connect();
+            }
+            HitAction::CalendarPrevMonth => {
+                let (y, m) = prev_month(self.cal_view_year, self.cal_view_month);
+                self.cal_view_year = y;
+                self.cal_view_month = m;
+                self.render_and_present();
+            }
+            HitAction::CalendarNextMonth => {
+                let (y, m) = next_month(self.cal_view_year, self.cal_view_month);
+                self.cal_view_year = y;
+                self.cal_view_month = m;
+                self.render_and_present();
+            }
+            HitAction::CalendarJumpToday => {
+                self.clock = LocalClock::now();
+                self.cal_view_year = self.clock.year;
+                self.cal_view_month = self.clock.month;
+                self.render_and_present();
+            }
+            HitAction::ToggleBatterySaver => {
+                let next = !self.battery.saver_on;
+                let _ = toggle_battery_saver(next);
+                self.battery = query_battery_snapshot();
+                self.wake_vsync();
+            }
+            HitAction::SelectPowerMode(mode) => {
+                let _ = set_power_mode(mode);
+                self.battery = query_battery_snapshot();
+                self.wake_vsync();
+            }
+            HitAction::ToggleHotspot => {
+                self.spawn_hotspot_toggle();
+            }
+            HitAction::FocusHotspotSsid => {
+                self.set_text_focus(TextFieldFocus::HotspotSsid);
+            }
+            HitAction::FocusHotspotPass => {
+                self.set_text_focus(TextFieldFocus::HotspotPass);
+            }
+            HitAction::ToggleShowHotspotPass => {
+                self.hotspot_show_pass = !self.hotspot_show_pass;
+                self.render_and_present();
+            }
+            HitAction::ApplyHotspotConfig => {
+                self.spawn_hotspot_apply_config();
+            }
+            HitAction::OpenWinHotspotSettings => unsafe {
+                ShellExecuteW(
+                    None,
+                    w!("open"),
+                    w!("ms-settings:network-mobilehotspot"),
+                    None,
+                    None,
+                    SW_SHOWNORMAL,
+                );
+            },
+        }
+    }
+
+    fn on_char(&mut self, ch_code: u32) {
+        if self.text_focus == TextFieldFocus::None {
+            return;
+        }
+        let Some(ch) = char::from_u32(ch_code) else {
+            return;
+        };
+        if ch.is_control() {
+            return;
+        }
+        match self.text_focus {
+            TextFieldFocus::HotspotSsid => {
+                if self.hotspot_ssid_input.chars().count() < 32 {
+                    self.hotspot_ssid_input.push(ch);
+                    self.hotspot.status_note = None;
+                }
+            }
+            TextFieldFocus::HotspotPass => {
+                if self.hotspot_pass_input.chars().count() < 63 {
+                    self.hotspot_pass_input.push(ch);
+                    self.hotspot.status_note = None;
+                }
+            }
+            TextFieldFocus::None => {}
+        }
+        self.caret_visible = true;
+        self.render_and_present();
+    }
+
+    fn on_key_down(&mut self, vk: u32) {
+        if self.text_focus == TextFieldFocus::None {
+            return;
+        }
+        let ctrl_down = unsafe { (GetKeyState(VK_CONTROL.0 as i32) as u16 & 0x8000) != 0 };
+
+        match vk {
+            0x08 => {
+                // VK_BACK (Ctrl+Backspace clears field; Backspace pops 1 char)
+                let target = match self.text_focus {
+                    TextFieldFocus::HotspotSsid => &mut self.hotspot_ssid_input,
+                    TextFieldFocus::HotspotPass => &mut self.hotspot_pass_input,
+                    TextFieldFocus::None => return,
+                };
+                if ctrl_down {
+                    target.clear();
+                } else {
+                    target.pop();
+                }
+                self.hotspot.status_note = None;
+                self.caret_visible = true;
+                self.render_and_present();
+            }
+            0x09 => {
+                // VK_TAB cycles SSID <-> Password
+                let next = if self.text_focus == TextFieldFocus::HotspotSsid {
+                    TextFieldFocus::HotspotPass
+                } else {
+                    TextFieldFocus::HotspotSsid
+                };
+                self.set_text_focus(next);
+            }
+            0x0D => {
+                // VK_RETURN applies credentials
+                self.set_text_focus(TextFieldFocus::None);
+                self.spawn_hotspot_apply_config();
+            }
+            0x1B => {
+                // VK_ESCAPE cancels text focus
+                self.set_text_focus(TextFieldFocus::None);
+            }
+            0x56 if ctrl_down => {
+                // Ctrl+V paste Unicode text from clipboard
+                if let Some(clip) = read_clipboard_text(self.hwnd) {
+                    let clean: String = clip.chars().filter(|c| !c.is_control()).collect();
+                    match self.text_focus {
+                        TextFieldFocus::HotspotSsid => {
+                            let rem = 32usize.saturating_sub(self.hotspot_ssid_input.chars().count());
+                            self.hotspot_ssid_input.extend(clean.chars().take(rem));
+                        }
+                        TextFieldFocus::HotspotPass => {
+                            let rem = 63usize.saturating_sub(self.hotspot_pass_input.chars().count());
+                            self.hotspot_pass_input.extend(clean.chars().take(rem));
+                        }
+                        TextFieldFocus::None => {}
+                    }
+                    self.hotspot.status_note = None;
+                    self.caret_visible = true;
+                    self.render_and_present();
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn begin_move_drag(&mut self, expand_on_click: bool, right_button: bool) {
+        let mut pt = POINT::default();
+        if unsafe { GetCursorPos(&mut pt).is_ok() } {
+            self.dragging = Some(DragTarget::MoveIsland {
+                start_screen_x: pt.x,
+                start_screen_y: pt.y,
+                orig_win_x: self.win_x,
+                orig_win_y: self.win_y,
+                expand_on_click,
+                right_button,
+                did_drag: false,
+            });
+            unsafe { SetCapture(self.hwnd) };
+        }
+    }
+
+    fn on_lbutton_up(&mut self) {
+        let Some(drag) = self.dragging.take() else {
+            return;
+        };
+        unsafe {
+            let _ = ReleaseCapture();
+        }
+        match drag {
+            DragTarget::MoveIsland {
+                expand_on_click,
+                right_button: false,
+                did_drag,
+                ..
+            } => {
+                if did_drag {
+                    self.config.island_x = Some(self.win_x);
+                    self.config.island_y = self.win_y;
+                    self.config.save();
+                } else if expand_on_click {
+                    self.set_stage(IslandStage::LongFull, true);
+                }
+            }
+            DragTarget::EqBand { .. } => {
+                self.config.save();
+            }
+            _ => {}
+        }
+    }
+
+    fn on_rbutton_down(&mut self, px: i32, py: i32) {
+        let lx = px as f32 / self.renderer.scale;
+        let ly = py as f32 / self.renderer.scale;
+        if self.current_island_rect().contains(lx, ly) {
+            self.begin_move_drag(false, true);
+        }
+    }
+
+    fn on_rbutton_up(&mut self) {
+        if let Some(DragTarget::MoveIsland {
+            right_button: true,
+            did_drag,
+            ..
+        }) = self.dragging.take()
+        {
+            unsafe {
+                let _ = ReleaseCapture();
+            }
+            if did_drag {
+                self.config.island_x = Some(self.win_x);
+                self.config.island_y = self.win_y;
+                self.config.save();
+            } else {
+                self.show_context_menu();
+            }
+        } else {
+            self.show_context_menu();
+        }
+    }
+
+    fn on_mbutton_down(&mut self) {
+        let next = !self.snapshot.master_muted;
+        let _ = AudioController::set_master_mute(next);
+        self.snapshot.master_muted = next;
+        self.wake_vsync();
+    }
+
+    fn on_mouse_wheel(&mut self, delta: i16, px: i32, py: i32) {
+        let lx = px as f32 / self.renderer.scale;
+        let ly = py as f32 / self.renderer.scale;
+        let steps = if delta > 0 { 1 } else { -1 };
+
+        if let Some(target) = self.wheel_target_at(lx, ly) {
+            match target {
+                WheelTarget::MasterOutput => {
+                    let nv = (self.snapshot.master_volume + steps as f32 * 0.04).clamp(0.0, 1.0);
+                    let _ = AudioController::set_master_volume(nv);
+                    self.snapshot.master_volume = nv;
+                    if self.snapshot.master_muted && nv > 0.01 {
+                        let _ = AudioController::set_master_mute(false);
+                        self.snapshot.master_muted = false;
+                    }
+                }
+                WheelTarget::MasterMic => {
+                    let nv = (self.snapshot.mic_volume + steps as f32 * 0.04).clamp(0.0, 1.0);
+                    let _ = AudioController::set_mic_volume(nv);
+                    self.snapshot.mic_volume = nv;
+                }
+                WheelTarget::App(key) => {
+                    if let Some(app) = self.snapshot.apps.iter_mut().find(|a| a.key == key) {
+                        let nv = (app.volume + steps as f32 * 0.05).clamp(0.0, 1.0);
+                        app.volume = nv;
+                        let handled_by_eq = self.eq.is_enabled()
+                            && app.pid != 0
+                            && self.eq.set_user_pid_volume(app.pid, nv);
+                        if !handled_by_eq {
+                            let _ = self.audio.set_app_volume(&key, nv);
+                        }
+                    }
+                }
+                WheelTarget::EqBand(band) => {
+                    if band < 5 {
+                        let ndb =
+                            (self.config.eq_gains[band] + steps as f32 * 1.0).clamp(-12.0, 12.0);
+                        self.config.eq_gains[band] = ndb;
+                        self.config.eq_preset = usize::MAX;
+                        self.eq.set_gains(self.config.eq_gains);
+                        self.config.save();
+                    }
+                }
+            }
+            self.render_and_present();
+            return;
+        }
+
+        if self.stage == IslandStage::LongFull {
+            if steps < 0 {
+                self.scroll_offset = self.scroll_offset.saturating_add(1);
+            } else {
+                self.scroll_offset = self.scroll_offset.saturating_sub(1);
+            }
+            self.render_and_present();
+        }
+    }
+
+    fn toggle_equalizer(&mut self) {
+        let next = !self.config.eq_enabled;
+        self.config.eq_enabled = next;
+        self.config.eq_crash_guard = next;
+        self.config.save();
+        self.eq.set_enabled(next);
+        self.refresh_snapshot(false);
+        self.wake_vsync();
+    }
+
+    fn spawn_hotspot_query(&self) {
+        let tx = self.worker_tx.clone();
+        let hwnd_raw = self.hwnd.0 as isize;
+        thread::spawn(move || {
+            let hs = query_hotspot_snapshot_worker();
+            let _ = tx.send(WorkerEvent::HotspotQueried(hs));
+            unsafe {
+                let _ = PostMessageW(
+                    HWND(hwnd_raw as *mut c_void),
+                    WM_WORKER_EVENT,
+                    WPARAM(0),
+                    LPARAM(0),
+                );
+            }
+        });
+    }
+
+    fn spawn_hotspot_toggle(&mut self) {
+        if self.hotspot.busy || !self.hotspot.available {
+            return;
+        }
+        let target_on = !self.hotspot.is_on;
+        self.hotspot.busy = true;
+        self.hotspot.status_note = None;
+        self.wake_vsync();
+
+        let tx = self.worker_tx.clone();
+        let hwnd_raw = self.hwnd.0 as isize;
+        thread::spawn(move || {
+            let res = set_hotspot_enabled_worker(target_on);
+            let _ = tx.send(WorkerEvent::HotspotOpDone(res));
+            unsafe {
+                let _ = PostMessageW(
+                    HWND(hwnd_raw as *mut c_void),
+                    WM_WORKER_EVENT,
+                    WPARAM(0),
+                    LPARAM(0),
+                );
+            }
+        });
+    }
+
+    fn spawn_hotspot_apply_config(&mut self) {
+        if self.hotspot.busy || !self.hotspot.available {
+            return;
+        }
+        let ssid = self.hotspot_ssid_input.trim().to_string();
+        let pass = self.hotspot_pass_input.clone();
+        if ssid.is_empty() {
+            self.hotspot.status_note = Some(String::from("Network name cannot be empty"));
+            self.render_and_present();
+            return;
+        }
+        if pass.len() < 8 {
+            self.hotspot.status_note = Some(String::from("Password must be at least 8 chars"));
+            self.render_and_present();
+            return;
+        }
+
+        self.hotspot.busy = true;
+        self.hotspot.status_note = Some(String::from("Applying Hotspot credentials..."));
+        self.render_and_present();
+
+        let tx = self.worker_tx.clone();
+        let hwnd_raw = self.hwnd.0 as isize;
+        thread::spawn(move || {
+            let res = configure_hotspot_credentials_worker(&ssid, &pass);
+            let _ = tx.send(WorkerEvent::HotspotOpDone(res));
+            unsafe {
+                let _ = PostMessageW(
+                    HWND(hwnd_raw as *mut c_void),
+                    WM_WORKER_EVENT,
+                    WPARAM(0),
+                    LPARAM(0),
+                );
+            }
+        });
+    }
+
+    fn spawn_bt_radio_toggle(&mut self) {
+        if self.bt_radio_busy {
+            return;
+        }
+        let target_on = !self.snapshot.bt_radio_on;
+        self.bt_radio_busy = true;
+        self.snapshot.bt_radio_busy = true;
+        self.wake_vsync();
+
+        let tx = self.worker_tx.clone();
+        let hwnd_raw = self.hwnd.0 as isize;
+        thread::spawn(move || {
+            let _ = set_bt_radio_enabled_worker(target_on);
+            let _ = tx.send(WorkerEvent::BtRadioDone);
+            unsafe {
+                let _ = PostMessageW(
+                    HWND(hwnd_raw as *mut c_void),
+                    WM_WORKER_EVENT,
+                    WPARAM(0),
+                    LPARAM(0),
+                );
+            }
+        });
+    }
+
+    fn spawn_bt_device_toggle(&mut self, cid: &str) {
+        let Some(dev) = self
+            .snapshot
+            .bluetooth_devices
+            .iter()
+            .find(|b| b.container_id == cid)
+            .cloned()
+        else {
+            return;
+        };
+        let connect = dev.state != BtConnectionState::Connected;
+        let pending_state = if connect {
+            BtConnectionState::Connecting
+        } else {
+            BtConnectionState::Disconnecting
+        };
+        self.pending_bt.insert(cid.to_string(), pending_state);
+        if let Some(b) = self
+            .snapshot
+            .bluetooth_devices
+            .iter_mut()
+            .find(|b| b.container_id == cid)
+        {
+            b.state = pending_state;
+        }
+        self.wake_vsync();
+
+        let tx = self.worker_tx.clone();
+        let hwnd_raw = self.hwnd.0 as isize;
+        let cid_owned = cid.to_string();
+        thread::spawn(move || {
+            let _ = set_bluetooth_device_connected(
+                &dev.endpoint_ids,
+                dev.primary_render_id.as_deref(),
+                connect,
+            );
+            let _ = tx.send(WorkerEvent::BtDeviceDone(cid_owned));
+            unsafe {
+                let _ = PostMessageW(
+                    HWND(hwnd_raw as *mut c_void),
+                    WM_WORKER_EVENT,
+                    WPARAM(0),
+                    LPARAM(0),
+                );
+            }
+        });
+    }
+
+    fn toggle_bt_scan(&mut self) {
+        if self.bt_scanning {
+            self.bt_scan_stop.store(true, Ordering::Relaxed);
+            self.bt_scanning = false;
+            self.render_and_present();
+            return;
+        }
+
+        let stop = Arc::new(AtomicBool::new(false));
+        self.bt_scan_stop = Arc::clone(&stop);
+        self.bt_scanning = true;
+        self.discovered_bt.clear();
+        self.scroll_offset = 0;
+        self.render_and_present();
+
+        let tx_update = self.worker_tx.clone();
+        let tx_done = self.worker_tx.clone();
+        let hwnd_raw = self.hwnd.0 as isize;
+
+        thread::spawn(move || {
+            scan_nearby_unpaired_bt_devices(stop, move |list| {
+                let _ = tx_update.send(WorkerEvent::BtScanUpdate(list));
+                unsafe {
+                    let _ = PostMessageW(
+                        HWND(hwnd_raw as *mut c_void),
+                        WM_WORKER_EVENT,
+                        WPARAM(0),
+                        LPARAM(0),
+                    );
+                }
+            });
+            let _ = tx_done.send(WorkerEvent::BtScanDone);
+            unsafe {
+                let _ = PostMessageW(
+                    HWND(hwnd_raw as *mut c_void),
+                    WM_WORKER_EVENT,
+                    WPARAM(0),
+                    LPARAM(0),
+                );
+            }
+        });
+    }
+
+    fn spawn_bt_pair(&mut self, aep_id: &str) {
+        if let Some(d) = self.discovered_bt.iter_mut().find(|d| d.id == aep_id) {
+            if d.pairing {
+                return;
+            }
+            d.pairing = true;
+        }
+        self.render_and_present();
+
+        let tx = self.worker_tx.clone();
+        let hwnd_raw = self.hwnd.0 as isize;
+        let id_owned = aep_id.to_string();
+
+        thread::spawn(move || {
+            let result = pair_new_bluetooth_device_worker(&id_owned);
+            let _ = tx.send(WorkerEvent::BtPairDone {
+                id: id_owned,
+                result,
+            });
+            unsafe {
+                let _ = PostMessageW(
+                    HWND(hwnd_raw as *mut c_void),
+                    WM_WORKER_EVENT,
+                    WPARAM(0),
+                    LPARAM(0),
+                );
+            }
+        });
+    }
+
+    fn on_worker_events(&mut self) {
+        let mut need_device_refresh = false;
+        while let Ok(evt) = self.worker_rx.try_recv() {
+            match evt {
+                WorkerEvent::BtDeviceDone(cid) => {
+                    self.pending_bt.remove(&cid);
+                    need_device_refresh = true;
+                }
+                WorkerEvent::BtRadioDone => {
+                    self.bt_radio_busy = false;
+                    need_device_refresh = true;
+                }
+                WorkerEvent::BtScanUpdate(mut list) => {
+                    let pairing_ids: HashSet<String> = self
+                        .discovered_bt
+                        .iter()
+                        .filter(|d| d.pairing)
+                        .map(|d| d.id.clone())
+                        .collect();
+                    for item in &mut list {
+                        if pairing_ids.contains(&item.id) {
+                            item.pairing = true;
+                        }
+                    }
+                    self.discovered_bt = list;
+                }
+                WorkerEvent::BtScanDone => {
+                    self.bt_scanning = false;
+                }
+                WorkerEvent::BtPairDone { id, result } => {
+                    if result.is_ok() {
+                        self.discovered_bt.retain(|d| d.id != id);
+                        need_device_refresh = true;
+                    } else if let Some(d) = self.discovered_bt.iter_mut().find(|d| d.id == id) {
+                        d.pairing = false;
+                    }
+                }
+                WorkerEvent::HotspotQueried(hs) => {
+                    if self.text_focus == TextFieldFocus::None {
+                        if !hs.ssid.is_empty() {
+                            self.hotspot_ssid_input = hs.ssid.clone();
+                        }
+                        if !hs.passphrase.is_empty() {
+                            self.hotspot_pass_input = hs.passphrase.clone();
+                        }
+                    }
+                    self.hotspot = hs;
+                }
+                WorkerEvent::HotspotOpDone(res) => match res {
+                    Ok(hs) => {
+                        if self.text_focus == TextFieldFocus::None {
+                            if !hs.ssid.is_empty() {
+                                self.hotspot_ssid_input = hs.ssid.clone();
+                            }
+                            if !hs.passphrase.is_empty() {
+                                self.hotspot_pass_input = hs.passphrase.clone();
+                            }
+                        }
+                        self.hotspot = hs;
+                    }
+                    Err(err) => {
+                        self.hotspot.busy = false;
+                        self.hotspot.status_note = Some(err);
+                    }
+                },
+            }
+        }
+        if need_device_refresh {
+            self.refresh_snapshot(true);
+        }
+        self.wake_vsync();
+    }
+
+    fn reset_pill_position(&mut self) {
+        let (phys_w, _) = self.renderer.physical_size();
+        let sw = unsafe { GetSystemMetrics(SM_CXSCREEN) };
+        let nx = (sw - phys_w) / 2;
+        self.config.island_x = None;
+        self.config.island_y = 0;
+        self.config.save();
+        self.move_window_to(nx, 0);
+    }
+
+    fn add_tray_icon(&self) {
+        unsafe {
+            let mut nid: NOTIFYICONDATAW = zeroed();
+            nid.cbSize = size_of::<NOTIFYICONDATAW>() as u32;
+            nid.hWnd = self.hwnd;
+            nid.uID = 1;
+            nid.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
+            nid.uCallbackMessage = WM_TRAYICON;
+            nid.hIcon = self.tray_icon;
+            let tip = "Nyxibel — Native GPU Notch (Alt+V)";
+            for (dst, src) in nid.szTip.iter_mut().zip(tip.encode_utf16()) {
+                *dst = src;
+            }
+            let _ = Shell_NotifyIconW(NIM_ADD, &nid);
+        }
+    }
+
+    fn remove_tray_icon(&self) {
+        unsafe {
+            let mut nid: NOTIFYICONDATAW = zeroed();
+            nid.cbSize = size_of::<NOTIFYICONDATAW>() as u32;
+            nid.hWnd = self.hwnd;
+            nid.uID = 1;
+            let _ = Shell_NotifyIconW(NIM_DELETE, &nid);
+        }
+    }
+
+    fn show_context_menu(&mut self) {
+        unsafe {
+            let Ok(menu) = CreatePopupMenu() else { return };
+            let toggle_txt = if self.stage == IslandStage::LongFull {
+                w!("Collapse Notch\tAlt+V")
+            } else {
+                w!("Expand Notch Controls\tAlt+V")
+            };
+            let _ = AppendMenuW(menu, MF_STRING, MENU_TOGGLE, toggle_txt);
+            let _ = AppendMenuW(
+                menu,
+                MF_STRING | if self.config.pinned { MF_CHECKED } else { MF_UNCHECKED },
+                MENU_PIN,
+                w!("Pin Long-Mode Open"),
+            );
+            let _ = AppendMenuW(
+                menu,
+                MF_STRING | if self.config.eq_enabled { MF_CHECKED } else { MF_UNCHECKED },
+                MENU_EQ_TOGGLE,
+                w!("5-Band Equalizer"),
+            );
+            let _ = AppendMenuW(
+                menu,
+                MF_STRING
+                    | if self.battery.saver_on {
+                        MF_CHECKED
+                    } else {
+                        MF_UNCHECKED
+                    },
+                MENU_BATTERY_SAVER,
+                w!("Battery Saver"),
+            );
+            let _ = AppendMenuW(
+                menu,
+                MF_STRING
+                    | if self.autostart_enabled {
+                        MF_CHECKED
+                    } else {
+                        MF_UNCHECKED
+                    },
+                MENU_AUTOSTART,
+                w!("Launch at Windows Startup"),
+            );
+            let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
+            let _ = AppendMenuW(menu, MF_STRING, MENU_RESET_POS, w!("Snap Notch to Top Center"));
+            let _ = AppendMenuW(menu, MF_STRING, MENU_SOUND_SETTINGS, w!("Windows Sound Settings..."));
+            let _ = AppendMenuW(menu, MF_STRING, MENU_BT_SETTINGS, w!("Windows Bluetooth Settings..."));
+            let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
+            let _ = AppendMenuW(menu, MF_STRING, MENU_QUIT, w!("Quit Nyxibel"));
+
+            let mut pt = POINT::default();
+            let _ = GetCursorPos(&mut pt);
+            let _ = SetForegroundWindow(self.hwnd);
+            let cmd = TrackPopupMenu(
+                menu,
+                TPM_LEFTALIGN | TPM_BOTTOMALIGN | TPM_RETURNCMD,
+                pt.x,
+                pt.y,
+                0,
+                self.hwnd,
+                None,
+            );
+            let _ = DestroyMenu(menu);
+
+            match cmd.0 as usize {
+                MENU_TOGGLE => self.toggle_long_mode(),
+                MENU_PIN => {
+                    self.config.pinned = !self.config.pinned;
+                    self.config.save();
+                    self.render_and_present();
+                }
+                MENU_EQ_TOGGLE => self.toggle_equalizer(),
+                MENU_BATTERY_SAVER => {
+                    let next = !self.battery.saver_on;
+                    let _ = toggle_battery_saver(next);
+                    self.battery = query_battery_snapshot();
+                    self.wake_vsync();
+                }
+                MENU_AUTOSTART => {
+                    let next = !self.autostart_enabled;
+                    if set_autostart_enabled(next) {
+                        self.autostart_enabled = next;
+                    }
+                }
+                MENU_RESET_POS => self.reset_pill_position(),
+                MENU_SOUND_SETTINGS => {
+                    ShellExecuteW(None, w!("open"), w!("ms-settings:sound"), None, None, SW_SHOWNORMAL);
+                }
+                MENU_BT_SETTINGS => {
+                    ShellExecuteW(None, w!("open"), w!("ms-settings:bluetooth"), None, None, SW_SHOWNORMAL);
+                }
+                MENU_QUIT => {
+                    let _ = DestroyWindow(self.hwnd);
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+impl Drop for AppShell {
+    fn drop(&mut self) {
+        self.bt_scan_stop.store(true, Ordering::Relaxed);
+        self.eq.stop();
+        if self.config.eq_crash_guard {
+            self.config.eq_crash_guard = false;
+            self.config.save();
+        }
+        self.remove_tray_icon();
+        unsafe {
+            let _ = KillTimer(self.hwnd, TIMER_IDLE_POLL);
+            let _ = UnregisterHotKey(self.hwnd, HOTKEY_ID_TOGGLE);
+            if !self.tray_icon.0.is_null() {
+                let _ = DestroyIcon(self.tray_icon);
+            }
+        }
+    }
+}
+
+pub fn run_app() -> Result<(), String> {
+    unsafe {
+        let hinstance = GetModuleHandleW(None).map_err(|e| format!("GetModuleHandleW: {}", e))?;
+        let cursor = LoadCursorW(None, IDC_ARROW).unwrap_or_default();
+
+        let wc = WNDCLASSEXW {
+            cbSize: size_of::<WNDCLASSEXW>() as u32,
+            style: CS_HREDRAW | CS_VREDRAW | CS_DBLCLKS,
+            lpfnWndProc: Some(island_wnd_proc),
+            hInstance: hinstance.into(),
+            hCursor: cursor,
+            lpszClassName: WINDOW_CLASS_NAME,
+            ..zeroed()
+        };
+        if RegisterClassExW(&wc) == 0 {
+            return Err(String::from("Failed to register Nyxibel window class."));
+        }
+
+        let dpi = GetDpiForSystem();
+        let scale = if dpi > 0 { dpi as f32 / 96.0 } else { 1.0 };
+        let renderer = IslandRenderer::new(scale)?;
+        let (phys_w, phys_h) = renderer.physical_size();
+
+        let config = UserConfig::load();
+        let screen_w = GetSystemMetrics(SM_CXSCREEN);
+        let screen_h = GetSystemMetrics(SM_CYSCREEN);
+        let default_x = (screen_w - phys_w) / 2;
+        let win_x = config
+            .island_x
+            .unwrap_or(default_x)
+            .clamp(-phys_w / 3, (screen_w - phys_w / 2).max(0));
+        let win_y = config.island_y.clamp(0, (screen_h - 120).max(0));
+
+        let hwnd = CreateWindowExW(
+            WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+            WINDOW_CLASS_NAME,
+            w!("Nyxibel"),
+            WS_POPUP,
+            win_x,
+            win_y,
+            phys_w,
+            phys_h,
+            None,
+            None,
+            hinstance,
+            None,
+        )
+        .map_err(|e| format!("CreateWindowExW failed: {}", e))?;
+
+        let mut shell = Box::new(AppShell::new(hwnd, renderer, config, win_x, win_y)?);
+        shell.add_tray_icon();
+        shell.render_and_present();
+
+        let ptr = Box::into_raw(shell);
+        SetWindowLongPtrW(hwnd, GWLP_USERDATA, ptr as isize);
+
+        let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+        let _ = RegisterHotKey(hwnd, HOTKEY_ID_TOGGLE, MOD_ALT | MOD_NOREPEAT, 0x56); // Alt+V
+        let _ = SetTimer(hwnd, TIMER_IDLE_POLL, 500, None);
+
+        let mut msg = MSG::default();
+        while GetMessageW(&mut msg, None, 0, 0).as_bool() {
+            let _ = TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+    }
+    Ok(())
+}
+
+unsafe extern "system" fn island_wnd_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut AppShell;
+    if ptr.is_null() {
+        return DefWindowProcW(hwnd, msg, wparam, lparam);
+    }
+    let shell = &mut *ptr;
+
+    if msg == shell.taskbar_created_msg && shell.taskbar_created_msg != 0 {
+        shell.add_tray_icon();
+        return LRESULT(0);
+    }
+
+    match msg {
+        WM_NCHITTEST => {
+            let sx = (lparam.0 & 0xFFFF) as i16 as i32;
+            let sy = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
+            let lx = (sx - shell.win_x) as f32 / shell.renderer.scale;
+            let ly = (sy - shell.win_y) as f32 / shell.renderer.scale;
+            let mut r = shell.current_island_rect();
+            let ear = shell.renderer.theme.notch_ear_r;
+            r.x -= ear;
+            r.w += ear * 2.0;
+            r.h += 4.0;
+            if r.contains(lx, ly) {
+                LRESULT(HTCLIENT as isize)
+            } else {
+                LRESULT(HTTRANSPARENT as isize)
+            }
+        }
+        WM_VSYNC_TICK => {
+            shell.on_vsync_tick();
+            LRESULT(0)
+        }
+        WM_TIMER => {
+            if wparam.0 == TIMER_IDLE_POLL {
+                shell.on_idle_poll();
+            }
+            LRESULT(0)
+        }
+        WM_MOUSEMOVE => {
+            let px = (lparam.0 & 0xFFFF) as i16 as i32;
+            let py = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
+            shell.on_mouse_move(px, py);
+            LRESULT(0)
+        }
+        WM_MOUSELEAVE_MSG => {
+            shell.on_mouse_leave();
+            LRESULT(0)
+        }
+        WM_LBUTTONDOWN => {
+            let px = (lparam.0 & 0xFFFF) as i16 as i32;
+            let py = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
+            shell.on_lbutton_down(px, py);
+            LRESULT(0)
+        }
+        WM_LBUTTONUP => {
+            shell.on_lbutton_up();
+            LRESULT(0)
+        }
+        WM_RBUTTONDOWN => {
+            let px = (lparam.0 & 0xFFFF) as i16 as i32;
+            let py = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
+            shell.on_rbutton_down(px, py);
+            LRESULT(0)
+        }
+        WM_RBUTTONUP => {
+            shell.on_rbutton_up();
+            LRESULT(0)
+        }
+        WM_MBUTTONDOWN => {
+            shell.on_mbutton_down();
+            LRESULT(0)
+        }
+        WM_MOUSEWHEEL => {
+            let delta = ((wparam.0 >> 16) & 0xFFFF) as i16;
+            let sx = (lparam.0 & 0xFFFF) as i16 as i32;
+            let sy = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
+            shell.on_mouse_wheel(delta, sx - shell.win_x, sy - shell.win_y);
+            LRESULT(0)
+        }
+        WM_CHAR => {
+            shell.on_char(wparam.0 as u32);
+            LRESULT(0)
+        }
+        WM_KEYDOWN => {
+            shell.on_key_down(wparam.0 as u32);
+            LRESULT(0)
+        }
+        WM_HOTKEY => {
+            if wparam.0 as i32 == HOTKEY_ID_TOGGLE {
+                shell.toggle_long_mode();
+            }
+            LRESULT(0)
+        }
+        WM_TOGGLE_FROM_SECOND_INSTANCE => {
+            shell.set_stage(IslandStage::LongFull, false);
+            LRESULT(0)
+        }
+        WM_QUIT_INSTANCE => {
+            let _ = DestroyWindow(hwnd);
+            LRESULT(0)
+        }
+        WM_WORKER_EVENT => {
+            shell.on_worker_events();
+            LRESULT(0)
+        }
+        WM_TRAYICON => {
+            let evt = (lparam.0 & 0xFFFF) as u32;
+            if evt == WM_LBUTTONUP {
+                shell.toggle_long_mode();
+            } else if evt == WM_RBUTTONUP {
+                shell.show_context_menu();
+            }
+            LRESULT(0)
+        }
+        WM_DISPLAYCHANGE => {
+            if shell.config.island_x.is_none() {
+                let (phys_w, _) = shell.renderer.physical_size();
+                let sw = GetSystemMetrics(SM_CXSCREEN);
+                shell.move_window_to((sw - phys_w) / 2, shell.win_y);
+            }
+            LRESULT(0)
+        }
+        WM_CLOSE => {
+            let _ = DestroyWindow(hwnd);
+            LRESULT(0)
+        }
+        WM_DESTROY => {
+            SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+            drop(Box::from_raw(ptr));
+            PostQuitMessage(0);
+            LRESULT(0)
+        }
+        _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+    }
+}
+
+fn read_clipboard_text(hwnd: HWND) -> Option<String> {
+    unsafe {
+        if OpenClipboard(hwnd).is_err() {
+            return None;
+        }
+        let mut out = None;
+        if let Ok(h) = GetClipboardData(CF_UNICODETEXT_FMT) {
+            if !h.0.is_null() {
+                let ptr = GlobalLock(HGLOBAL(h.0)) as *const u16;
+                if !ptr.is_null() {
+                    let mut len = 0usize;
+                    while *ptr.add(len) != 0 && len < 256 {
+                        len += 1;
+                    }
+                    let slice = std::slice::from_raw_parts(ptr, len);
+                    out = Some(String::from_utf16_lossy(slice));
+                    let _ = GlobalUnlock(HGLOBAL(h.0));
+                }
+            }
+        }
+        let _ = CloseClipboard();
+        out
+    }
+}
+
+fn step_exp(cur: &mut f32, target: f32, speed: f32, dt: f32, eps: f32) -> bool {
+    let diff = target - *cur;
+    if diff.abs() <= eps {
+        *cur = target;
+        false
+    } else {
+        *cur += diff * (1.0 - (-speed * dt).exp());
+        true
+    }
+}
+
+fn collect_switch_targets(
+    snap: &SystemAudioSnapshot,
+    eq_enabled: bool,
+    battery_saver: bool,
+    hotspot_on: bool,
+) -> Vec<(String, f32)> {
+    let mut out = Vec::with_capacity(10 + snap.apps.len() + snap.bluetooth_devices.len());
+    out.push((
+        String::from("master_out"),
+        if !snap.master_muted { 1.0 } else { 0.0 },
+    ));
+    out.push((
+        String::from("master_mic"),
+        if !snap.mic_muted { 1.0 } else { 0.0 },
+    ));
+    out.push((
+        String::from("eq_enabled"),
+        if eq_enabled { 1.0 } else { 0.0 },
+    ));
+    out.push((
+        String::from("bt_radio"),
+        if snap.bt_radio_on { 1.0 } else { 0.0 },
+    ));
+    out.push((
+        String::from("battery_saver"),
+        if battery_saver { 1.0 } else { 0.0 },
+    ));
+    out.push((
+        String::from("hotspot_on"),
+        if hotspot_on { 1.0 } else { 0.0 },
+    ));
+    for app in &snap.apps {
+        out.push((
+            format!("app_{}", app.key),
+            if !app.muted { 1.0 } else { 0.0 },
+        ));
+    }
+    for bt in &snap.bluetooth_devices {
+        out.push((
+            format!("bt_{}", bt.container_id),
+            if bt.state == BtConnectionState::Connected {
+                1.0
+            } else {
+                0.0
+            },
+        ));
+    }
+    out
+}
+
+fn seed_switch_anims(
+    map: &mut HashMap<String, f32>,
+    snap: &SystemAudioSnapshot,
+    eq_enabled: bool,
+    battery_saver: bool,
+    hotspot_on: bool,
+) {
+    for (k, v) in collect_switch_targets(snap, eq_enabled, battery_saver, hotspot_on) {
+        map.insert(k, v);
+    }
+}
+
+fn is_foreground_fullscreen_or_maximized(self_hwnd: HWND) -> bool {
+    unsafe {
+        let fg = GetForegroundWindow();
+        if fg.0.is_null() || fg == self_hwnd {
+            return false;
+        }
+        let mut cls_buf = [0u16; 64];
+        let len = GetClassNameW(fg, &mut cls_buf);
+        if len > 0 {
+            let cls = String::from_utf16_lossy(&cls_buf[..len as usize]);
+            if matches!(
+                cls.as_str(),
+                "Progman" | "WorkerW" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd"
+            ) {
+                return false;
+            }
+        }
+
+        if IsZoomed(fg).as_bool() {
+            return true;
+        }
+
+        let mut rc = RECT::default();
+        if GetWindowRect(fg, &mut rc).is_err() {
+            return false;
+        }
+        let hmon = MonitorFromWindow(fg, MONITOR_DEFAULTTONEAREST);
+        let mut mi: MONITORINFO = zeroed();
+        mi.cbSize = size_of::<MONITORINFO>() as u32;
+        if GetMonitorInfoW(hmon, &mut mi).as_bool() {
+            let m = mi.rcMonitor;
+            return rc.left <= m.left + 2
+                && rc.top <= m.top + 2
+                && rc.right >= m.right - 2
+                && rc.bottom >= m.bottom - 2;
+        }
+        false
+    }
+}
+
+fn open_windows_bt_quick_connect() {
+    unsafe {
+        let h = ShellExecuteW(
+            None,
+            w!("open"),
+            w!("ms-settings-connectabledevices:devicediscovery"),
+            None,
+            None,
+            SW_SHOWNORMAL,
+        );
+        if (h.0 as isize) <= 32 {
+            ShellExecuteW(
+                None,
+                w!("open"),
+                w!("ms-settings:bluetooth"),
+                None,
+                None,
+                SW_SHOWNORMAL,
+            );
+        }
+    }
+}
+
+unsafe fn create_nyxibel_tray_icon() -> HICON {
+    let size = 32i32;
+    let mut pixels = vec![0u8; (size * size * 4) as usize];
+    let center = (size as f32) * 0.5;
+    let outer_r = 14.5f32;
+
+    for y in 0..size {
+        for x in 0..size {
+            let fx = x as f32 + 0.5;
+            let fy = y as f32 + 0.5;
+            let dist = ((fx - center).powi(2) + (fy - center).powi(2)).sqrt();
+            let idx = ((y * size + x) * 4) as usize;
+            if dist <= outer_r {
+                let aa = (outer_r - dist).clamp(0.0, 1.0);
+                let mut b = 34u8;
+                let mut g = 34u8;
+                let mut r = 34u8;
+
+                let bar1 = (fx - 10.0).abs() <= 1.6 && (fy - 16.0).abs() <= 4.5;
+                let bar2 = (fx - 16.0).abs() <= 1.6 && (fy - 16.0).abs() <= 7.8;
+                let bar3 = (fx - 22.0).abs() <= 1.6 && (fy - 16.0).abs() <= 5.5;
+                if bar1 || bar2 || bar3 {
+                    r = 96;
+                    g = 205;
+                    b = 255;
+                }
+                pixels[idx] = b;
+                pixels[idx + 1] = g;
+                pixels[idx + 2] = r;
+                pixels[idx + 3] = (255.0 * aa) as u8;
+            }
+        }
+    }
+
+    let color_bmp = CreateBitmap(size, size, 1, 32, Some(pixels.as_ptr() as *const c_void));
+    let mask_bytes = vec![0u8; ((size * size) / 8) as usize];
+    let mask_bmp = CreateBitmap(size, size, 1, 1, Some(mask_bytes.as_ptr() as *const c_void));
+
+    let ii = ICONINFO {
+        fIcon: true.into(),
+        xHotspot: 0,
+        yHotspot: 0,
+        hbmMask: mask_bmp,
+        hbmColor: color_bmp,
+    };
+    let icon = CreateIconIndirect(&ii).unwrap_or_default();
+    let _ = DeleteObject(color_bmp);
+    let _ = DeleteObject(mask_bmp);
+    icon
+}

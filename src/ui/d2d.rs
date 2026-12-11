@@ -484,6 +484,7 @@ impl<'a> PaintCanvas<'a> {
     }
 
     /// Strokes a smooth cubic Bezier polyline through `points` (used for the 5-band Equalizer response curve).
+    #[allow(dead_code)]
     pub fn stroke_smooth_curve(&self, points: &[(f32, f32)], stroke_w: f32, color: ColorF) {
         if points.len() < 2 || color.a <= 0.002 {
             return;

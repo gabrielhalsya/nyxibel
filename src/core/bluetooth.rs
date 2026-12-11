@@ -35,7 +35,7 @@ use super::audio::{
 use super::policy_config::set_default_output_device;
 use super::{
     BluetoothAudioDevice, BluetoothPeripheral, BtConnectionState, BtPeripheralKind,
-    DiscoveredBtDevice,
+    DiscoveredBtDevice, WiredPeripheral, WiredPeripheralKind,
 };
 
 /// `KSPROPSETID_BtAudio` from Windows SDK `ksmedia.h`
@@ -1102,4 +1102,108 @@ pub fn pair_new_bluetooth_device_worker(aep_id: &str) -> Result<String, String> 
     } else {
         Err(format!("Pairing returned status {:?}", status))
     }
+}
+
+/// Lists external user-facing wired USB peripherals (USB mice, keyboards, gamepads, USB audio dongles)
+/// via `CfgMgr32.dll`, explicitly excluding internal motherboard/ACPI/PS2/ELAN/virtual hardware noise.
+pub fn query_wired_usb_peripherals() -> Vec<WiredPeripheral> {
+    let mut results: Vec<WiredPeripheral> = Vec::new();
+    let mut seen_names: HashSet<String> = HashSet::new();
+    let flags = CM_GETIDLIST_FILTER_ENUMERATOR | CM_GETIDLIST_FILTER_PRESENT;
+
+    unsafe {
+        let mut buf_len = 0u32;
+        if CM_Get_Device_ID_List_SizeW(&mut buf_len, w!("HID"), flags) != CR_SUCCESS || buf_len <= 1
+        {
+            return results;
+        }
+        let mut buf = vec![0u16; buf_len as usize];
+        if CM_Get_Device_ID_ListW(w!("HID"), buf.as_mut_ptr(), buf_len, flags) != CR_SUCCESS {
+            return results;
+        }
+
+        let mut start = 0usize;
+        while start < buf.len() && buf[start] != 0 {
+            let mut end = start;
+            while end < buf.len() && buf[end] != 0 {
+                end += 1;
+            }
+            let dev_id_str = String::from_utf16_lossy(&buf[start..end]);
+            let upper = dev_id_str.to_ascii_uppercase();
+
+            // Strictly external USB HID devices only (exclude Bluetooth HID, internal ACPI/I2C/ELAN/INTC/SYN touchpads, virtual)
+            let is_usb_hid = upper.starts_with("HID\\VID_");
+            let is_internal_or_bt = upper.contains("BTHENUM")
+                || upper.contains("BTHLE")
+                || upper.contains("ELAN")
+                || upper.contains("SYN")
+                || upper.contains("INTC")
+                || upper.contains("MSFT")
+                || upper.contains("CONVERTEDDEVICE");
+
+            if is_usb_hid && !is_internal_or_bt {
+                let mut devinst = 0u32;
+                let dev_id_ptr = PCWSTR(buf.as_ptr().add(start));
+                if CM_Locate_DevNodeW(&mut devinst, dev_id_ptr, CM_LOCATE_DEVNODE_NORMAL)
+                    == CR_SUCCESS
+                {
+                    if let Some(name) = read_devnode_string(devinst, &PKEY_DEVPKEY_FRIENDLY_NAME)
+                        .or_else(|| read_devnode_string(devinst, &PKEY_DEVPKEY_NAME))
+                    {
+                        let low = name.to_ascii_lowercase();
+                        // Skip generic low-level HID consumer/vendor/system collections
+                        let is_noise = low.contains("vendor-defined")
+                            || low.contains("consumer control")
+                            || low.contains("system controller")
+                            || low.contains("hid-compliant device")
+                            || low.contains("wireless radio controls")
+                            || low.contains("touch pad")
+                            || low.contains("touchscreen")
+                            || low.contains("pen ");
+
+                        if !is_noise {
+                            let kind = if low.contains("mouse") {
+                                Some(WiredPeripheralKind::Mouse)
+                            } else if low.contains("keyboard") {
+                                Some(WiredPeripheralKind::Keyboard)
+                            } else if low.contains("controller")
+                                || low.contains("gamepad")
+                                || low.contains("xbox")
+                                || low.contains("dualsense")
+                                || low.contains("dualshock")
+                            {
+                                Some(WiredPeripheralKind::Gamepad)
+                            } else {
+                                None
+                            };
+
+                            if let Some(k) = kind {
+                                // Extract VID/PID badge for uniqueness and detail
+                                let detail = if let Some(vid_pos) = upper.find("VID_") {
+                                    let slice = &upper[vid_pos..];
+                                    let end_pos = slice.find('\\').unwrap_or(slice.len()).min(17);
+                                    format!("USB  ·  {}", &slice[..end_pos])
+                                } else {
+                                    String::from("USB Wired")
+                                };
+                                let dedup_key = format!("{}|{}", name.to_ascii_lowercase(), detail);
+                                if seen_names.insert(dedup_key) {
+                                    results.push(WiredPeripheral {
+                                        id: dev_id_str,
+                                        name,
+                                        kind: k,
+                                        detail,
+                                    });
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            start = end + 1;
+        }
+    }
+
+    results.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+    results
 }

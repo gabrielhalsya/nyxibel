@@ -1,8 +1,8 @@
 [package]
 name = "nyxibel"
-version = "0.5.0"
+version = "0.6.0"
 edition = "2021"
-description = "Minimalist Native GPU Notch for Audio Mixer, Equalizer, Bluetooth, Calendar, Battery Saver & Mobile Hotspot (Windows 10 & 11)"
+description = "Minimalist Native GPU Apple-Style Notch Control Center for Wi-Fi, Audio Mixer & EQ, Devices & Bluetooth, Hotspot, Calendar, Battery & Brightness (Windows 10 & 11)"
 
 [[bin]]
 name = "nyxibel"
@@ -23,11 +23,14 @@ features = [
     "Networking_Connectivity",
     "Networking_NetworkOperators",
     "Win32_Foundation",
+    "Win32_Globalization",
     "Win32_Security",
+    "Win32_Storage_FileSystem",
     "Win32_System_Com",
     "Win32_System_Com_StructuredStorage",
     "Win32_System_Console",
     "Win32_System_DataExchange",
+    "Win32_System_IO",
     "Win32_System_LibraryLoader",
     "Win32_System_Memory",
     "Win32_System_Power",
@@ -35,6 +38,8 @@ features = [
     "Win32_System_SystemInformation",
     "Win32_System_Threading",
     "Win32_System_Variant",
+    "Win32_NetworkManagement_Ndis",
+    "Win32_NetworkManagement_WiFi",
     "Win32_UI_Shell",
     "Win32_UI_Shell_PropertiesSystem",
     "Win32_UI_WindowsAndMessaging",
@@ -55,6 +60,7 @@ features = [
     "Win32_Media_Audio_Endpoints",
     "Win32_Media_KernelStreaming",
     "Win32_Devices_Bluetooth",
+    "Win32_Devices_Display",
     "Win32_Devices_FunctionDiscovery",
     "Win32_Devices_Properties",
 ]

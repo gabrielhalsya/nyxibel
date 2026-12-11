@@ -1,8 +1,10 @@
 pub mod audio;
 pub mod bluetooth;
+pub mod brightness;
 pub mod equalizer;
 pub mod policy_config;
 pub mod system;
+pub mod wifi;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DeviceKind {
@@ -85,6 +87,24 @@ pub struct DiscoveredBtDevice {
     pub pairing: bool,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WiredPeripheralKind {
+    Mouse,
+    Keyboard,
+    Gamepad,
+    #[allow(dead_code)]
+    UsbDevice,
+}
+
+#[derive(Clone, Debug)]
+pub struct WiredPeripheral {
+    #[allow(dead_code)]
+    pub id: String,
+    pub name: String,
+    pub kind: WiredPeripheralKind,
+    pub detail: String,
+}
+
 #[derive(Clone, Debug)]
 pub struct SystemAudioSnapshot {
     pub master_volume: f32,
@@ -108,6 +128,7 @@ pub struct SystemAudioSnapshot {
     pub bt_radio_busy: bool,
     pub bluetooth_devices: Vec<BluetoothAudioDevice>,
     pub bluetooth_peripherals: Vec<BluetoothPeripheral>,
+    pub wired_peripherals: Vec<WiredPeripheral>,
 }
 
 impl Default for SystemAudioSnapshot {
@@ -131,6 +152,7 @@ impl Default for SystemAudioSnapshot {
             bt_radio_busy: false,
             bluetooth_devices: Vec::new(),
             bluetooth_peripherals: Vec::new(),
+            wired_peripherals: Vec::new(),
         }
     }
 }

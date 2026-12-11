@@ -8,33 +8,65 @@ use crate::core::system::PowerMode;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum IslandStage {
-    /// Stage 0: Flush top-edge Compact Notch (volume + BT + clock + battery; translucent over fullscreen apps)
+    /// Collapsed Apple-style top-edge Notch displaying ONLY audio icon, time/date, and battery.
     Compact,
-    /// Stage 1: On hover -> quick Master + Per-App Mixer dropdown from Notch
-    HoverMixer,
-    /// Stage 2: On tap -> wide Expanded Notch Long-Mode (Mixer, Devices, EQ, Bluetooth, Calendar, System)
-    LongFull,
+    /// Expanded 6-tab Windows System Control Center anchored flush to the top bezel.
+    Expanded,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ActiveTab {
-    Mixer,
-    Devices,
-    Equalizer,
-    Bluetooth,
+    Wifi,
+    MixerEq,
+    DevicesBluetooth,
+    Hotspot,
     Calendar,
-    System,
+    BatteryPower,
 }
 
 impl ActiveTab {
     pub fn index(self) -> usize {
         match self {
-            ActiveTab::Mixer => 0,
-            ActiveTab::Devices => 1,
-            ActiveTab::Equalizer => 2,
-            ActiveTab::Bluetooth => 3,
+            ActiveTab::Wifi => 0,
+            ActiveTab::MixerEq => 1,
+            ActiveTab::DevicesBluetooth => 2,
+            ActiveTab::Hotspot => 3,
             ActiveTab::Calendar => 4,
-            ActiveTab::System => 5,
+            ActiveTab::BatteryPower => 5,
+        }
+    }
+
+    pub fn from_index(idx: u8) -> Self {
+        match idx {
+            0 => ActiveTab::Wifi,
+            1 => ActiveTab::MixerEq,
+            2 => ActiveTab::DevicesBluetooth,
+            3 => ActiveTab::Hotspot,
+            4 => ActiveTab::Calendar,
+            5 => ActiveTab::BatteryPower,
+            _ => ActiveTab::MixerEq,
+        }
+    }
+
+    pub fn all() -> [ActiveTab; 6] {
+        [
+            ActiveTab::Wifi,
+            ActiveTab::MixerEq,
+            ActiveTab::DevicesBluetooth,
+            ActiveTab::Hotspot,
+            ActiveTab::Calendar,
+            ActiveTab::BatteryPower,
+        ]
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            ActiveTab::Wifi => "Wi-Fi",
+            ActiveTab::MixerEq => "Mixer & EQ",
+            ActiveTab::DevicesBluetooth => "Devices",
+            ActiveTab::Hotspot => "Hotspot",
+            ActiveTab::Calendar => "Calendar",
+            ActiveTab::BatteryPower => "Battery",
         }
     }
 }
@@ -42,6 +74,7 @@ impl ActiveTab {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TextFieldFocus {
     None,
+    WifiPassword,
     HotspotSsid,
     HotspotPass,
 }
@@ -83,39 +116,70 @@ impl LogicalRect {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum HitAction {
-    CompactPillBody,
+    // Notch & Shell
+    CompactNotchBody,
+    CompactTimeDateClick,
     IslandDragHeader,
-    ExpandToLongMode,
     TogglePin,
     CollapseToCompact,
+    SelectTab(ActiveTab),
+
+    // Tab 1: Wi-Fi
+    ToggleWifiRadio,
+    RefreshWifi,
+    SelectWifiNetwork(String),
+    DisconnectWifi,
+    FocusWifiPassword,
+    ToggleShowWifiPass,
+    ConnectWifiSubmit,
+    CancelWifiConnect,
+    OpenWinWifiSettings,
+    OpenWinLocationSettings,
+
+    // Tab 2: Mixer & EQ (+ Brightness quick strip)
     MasterMuteToggle,
     MasterSlider(LogicalRect),
     MicMuteToggle,
     MicSlider(LogicalRect),
-    SelectTab(ActiveTab),
     AppMuteToggle(String),
     AppSlider { key: String, track: LogicalRect },
-    SelectOutput(String),
-    SelectInput(String),
+    CycleNextOutput,
+    ToggleEqDrawer,
     EqToggle,
     EqSelectPreset(usize),
     EqBandSlider { band: usize, track: LogicalRect },
+    BrightnessSlider(LogicalRect),
+    OpenWinSoundSettings,
+    OpenWinVolumeMixer,
+
+    // Tab 3: Devices & Bluetooth
+    SelectOutput(String),
+    SelectInput(String),
     ToggleBtRadio,
     ToggleBluetooth(String),
     StartOrStopBtScan,
     PairNewBtDevice(String),
     OpenWinQuickConnect,
-    CalendarPrevMonth,
-    CalendarNextMonth,
-    CalendarJumpToday,
-    ToggleBatterySaver,
-    SelectPowerMode(PowerMode),
+    OpenWinDeviceSettings,
+
+    // Tab 4: Hotspot
     ToggleHotspot,
     FocusHotspotSsid,
     FocusHotspotPass,
     ToggleShowHotspotPass,
     ApplyHotspotConfig,
     OpenWinHotspotSettings,
+
+    // Tab 5: Time & Calendar
+    CalendarPrevMonth,
+    CalendarNextMonth,
+    CalendarJumpToday,
+    OpenWinTimeSettings,
+
+    // Tab 6: Battery & Power
+    ToggleBatterySaver,
+    SelectPowerMode(PowerMode),
+    OpenWinBatterySettings,
 }
 
 #[derive(Clone, Debug)]
@@ -130,6 +194,8 @@ pub enum WheelTarget {
     MasterMic,
     App(String),
     EqBand(usize),
+    Brightness,
+    ScrollList,
 }
 
 #[derive(Clone, Debug)]

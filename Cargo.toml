@@ -1,6 +1,6 @@
 [package]
 name = "nyxibel"
-version = "0.6.0"
+version = "0.6.1"
 edition = "2021"
 description = "Minimalist Native GPU Apple-Style Notch Control Center for Wi-Fi, Audio Mixer & EQ, Devices & Bluetooth, Hotspot, Calendar, Battery & Brightness (Windows 10 & 11)"
 

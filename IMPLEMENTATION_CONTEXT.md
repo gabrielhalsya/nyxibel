@@ -8,7 +8,7 @@ Source code and test results are always authoritative over notes in this file.
 ## 1. Project Overview
 
 - **Purpose:** Lightweight, 100% native Windows 10 & Windows 11 Apple-style top-edge **Notch System Control Center** with zero Administrator privileges and zero `cmd.exe` dependency.
-- **Language & Stack:** Rust (`edition = "2021"`, `v0.6.0`) + `windows = "0.58"` crate ONLY (zero third-party UI/font/audio crates).
+- **Language & Stack:** Rust (`edition = "2021"`, `v0.6.1`) + `windows = "0.58"` crate ONLY (zero third-party UI/font/audio crates).
 - **Graphics Pipeline:** 3-tier native GPU fallback:
   1. Hardware `Direct3D 11` (`FL 9_1..11_1`) + `DXGI` Flip Sequential + `DirectComposition` + `Direct2D` + `DirectWrite` (`WS_EX_NOREDIRECTIONBITMAP` + `SetWindowRgn` click-through + waitable VSync).
   2. Automatic `D3D_DRIVER_TYPE_WARP` SIMD fallback + `DXGI_ERROR_DEVICE_REMOVED` recovery.
@@ -31,7 +31,7 @@ Source code and test results are always authoritative over notes in this file.
 ## 3. Feature Implementation Status (v0.6.0 Control Center)
 
 - [x] **Compact notch** (minimal 4 items: active audio output icon, regional time & short date, battery icon/%) — `Verified on real hardware + preview PNGs` (desktop no-battery layout verified via simulated unit test & preview PNG)
-- [x] **Click-based expansion** (hover = strict no-op; click toggles; Time/Date opens Calendar; outside click & Escape close) — `Implemented; code & hit-zone verified; live interactive click/Escape test pending user desktop run`
+- [x] **Click-based expansion & focus-loss auto-minimize** (hover = strict no-op; click toggles; Time/Date opens Calendar; `WM_ACTIVATE`/`WM_ACTIVATEAPP` + 40ms `TIMER_EXPANDED_WATCH` auto-minimizes to Notch on focus loss or clicking any external app unless pinned; Escape closes) — `Implemented + pure unit test added; build & live desktop test deferred to user per instruction`
 - [x] **Drag threshold (>5px) & top-edge multi-monitor Apple Notch dragging + persistence** — `Tested with unit tests (5px threshold + multi-monitor clamping); live multi-monitor drag pending user desktop run`
 - [x] **Dynamic expanded panel sizing** (6 exact tabs, zero HWND recreation, bounds clamping) — `Verified across all 9 rendered preview PNGs (0 clipping/overlap)`
 - [x] **Tab 1: Wi-Fi** (native `wlanapi.dll` + WinRT `Radio` + `NetworkInformation` + Location fallback + settings) — `Radio ON/OFF, live SSID/signal (GRC.Board_LT2 80%), and Win11 LocationPermissionDenied fallback verified on real hardware; XML profile/security tested via unit tests; live nearby-network scan & WPA2/WPA3 join blocked on this laptop while Location Services is OFF`
@@ -52,7 +52,7 @@ Source code and test results are always authoritative over notes in this file.
 
 ## 4. Files Modified / Added
 
-- `Cargo.toml` — Bumped to `v0.6.0`; added `Win32_NetworkManagement_WiFi`, `Win32_NetworkManagement_Ndis`, `Win32_Devices_Display`, `Win32_Storage_FileSystem`, `Win32_System_IO`, `Win32_Globalization`.
+- `Cargo.toml` — Bumped to `v0.6.1`; added `Win32_NetworkManagement_WiFi`, `Win32_NetworkManagement_Ndis`, `Win32_Devices_Display`, `Win32_Storage_FileSystem`, `Win32_System_IO`, `Win32_Globalization`.
 - `src/config.rs` — Added `eq_drawer_open` and `last_tab` persistence to `settings.ini` (zero credentials stored).
 - `src/core/wifi.rs` (**NEW**) — Native Win32 `wlanapi.dll` + WinRT `Radio` + `NetworkInformation` Wi-Fi engine with Location permission handling, cancellation, transient zeroized profile XML, and unit tests.
 - `src/core/brightness.rs` (**NEW**) — Native Win10/11 screen brightness (`\\.\LCD` IOCTL + `SUB_VIDEO/VIDEONORMALLEVEL` + `dxva2.dll` DDC/CI external monitor fallback) with unit tests.
@@ -65,7 +65,7 @@ Source code and test results are always authoritative over notes in this file.
 - `src/ui/icons.rs` — Added GPU vector icons (`draw_wifi_icon`, `draw_lock_icon`, `draw_sun_icon`, `draw_chevron_vertical_icon`, `draw_usb_icon`, `draw_wired_peripheral_icon`, charging bolt overlay); removed unused `draw_expand_icon`.
 - `src/ui/d2d.rs` — Added `#[allow(dead_code)]` on unused `stroke_smooth_curve`.
 - `src/ui/renderer.rs` — Rewrote to minimal 4-item Apple Notch (`Compact`) + dynamic per-tab 6-tab Control Center (`Expanded`) with collapsible Equalizer drawer, Screen Brightness slider (Mixer & EQ + Battery & Power), Wi-Fi inline password prompt, Hotspot connected clients, and `More ... Settings` buttons on every tab.
-- `src/ui/window.rs` — Enforced strict zero-hover on collapsed Notch, click-only toggle (Time/Date -> Calendar), `Escape` & outside-click close, strict `> 5px` top-edge multi-monitor drag with DPI handling & persistence, `RegisterPowerSettingNotification` (`WM_POWERBROADCAST`), `WM_TIMECHANGE`, lazy tab-scoped async workers, and unit tests.
+- `src/ui/window.rs` — Enforced strict zero-hover on collapsed Notch, click-only toggle (Time/Date -> Calendar), instant Expanded auto-minimize on focus loss / external app click (`WS_EX_NOACTIVATE` flyout lifecycle + `WM_ACTIVATE`/`WM_ACTIVATEAPP` async check + 40ms `TIMER_EXPANDED_WATCH` fallback + tray click debounce), `Escape` close, strict `> 5px` top-edge multi-monitor drag with DPI handling & persistence, `RegisterPowerSettingNotification` (`WM_POWERBROADCAST`), `WM_TIMECHANGE`, lazy tab-scoped async workers, and unit tests.
 - `src/main.rs` — Updated `--dump-state` and `--preview-png` (`v6_*.png`) for v0.6.0.
 - `src/installer.rs` — Added Desktop shortcut option, `installed_version()` reader, `InstallDate`, `URLInfoAbout`, and `Comments` metadata in `HKCU\...\Uninstall\Nyxibel` for native Windows 10 & 11 Apps & Features integration.
 - `src/bin/setup.rs` — Upgraded to 4-step general-public Windows 10/11 Setup Wizard: (1) Live Compatibility & Requirements Check (`OS build`, `x64`, `D3D11/WARP/WIC GPU`, `Disk & Zero-Admin`, `Hardware & Feature Readiness`, `Zero External Runtimes`), (2) Scrollable Privacy & Security Policy + MIT License with required acceptance checkbox, (3) Exact list of installed components/registry keys + Start Menu/Desktop/Startup/Launch options, (4) Progress & Quick Controls Guide; rebuilt AFTER `nyxibel.exe` (`1,307,648 bytes` / `1.25 MB`, 0 errors, 0 warnings).

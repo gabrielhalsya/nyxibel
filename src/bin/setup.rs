@@ -1309,7 +1309,7 @@ fn render_setup_scene(
                     ("• Click Time / Date on the Notch to open Time & Calendar directly.", false),
                     ("• Drag > 5px horizontally to move along the top bezel across monitors.", false),
                     ("• Hover does nothing — no accidental activation while working.", false),
-                    ("• Press Escape or click outside to close · Press Alt+V anytime.", false),
+                    ("• Click any other app, switch focus, or press Escape to auto-minimize · Alt+V.", false),
                     ("• Right-click the Notch or System Tray icon for quick options.", false),
                 ]
             };

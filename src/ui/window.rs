@@ -120,15 +120,19 @@ use super::{
     ActiveTab, FrameLayout, HitAction, IslandStage, LogicalRect, TextFieldFocus, WheelTarget,
 };
 
+const WM_ACTIVATE_MSG: u32 = 0x0006;
+const WM_ACTIVATEAPP_MSG: u32 = 0x001C;
 const WM_MOUSELEAVE_MSG: u32 = 0x02A3;
 const WM_TRAYICON: u32 = WM_APP + 10;
 const WM_WORKER_EVENT: u32 = WM_APP + 11;
 pub const WM_TOGGLE_FROM_SECOND_INSTANCE: u32 = WM_APP + 12;
 const WM_VSYNC_TICK: u32 = WM_APP + 14;
+const WM_FOCUS_LOST_CHECK: u32 = WM_APP + 15;
 
 const HOTKEY_ID_TOGGLE: i32 = 1;
 const HOTKEY_ID_ESC: i32 = 2;
 const TIMER_IDLE_POLL: usize = 2;
+const TIMER_EXPANDED_WATCH: usize = 3;
 
 const MENU_TOGGLE: usize = 1001;
 const MENU_PIN: usize = 1002;
@@ -149,6 +153,42 @@ const CF_UNICODETEXT_FMT: u32 = 13;
 #[inline]
 pub fn exceeds_drag_threshold(dx: i32, dy: i32) -> bool {
     dx.abs() > 5 || dy.abs() > 5
+}
+
+/// Pure focus-loss policy: Expanded mode auto-minimizes to Notch whenever foreground moves to
+/// another window (or changes away from the initial foreground window if foreground lock prevented activation),
+/// unless pinned open, in a context menu, or mid-drag.
+#[inline]
+pub fn should_auto_minimize_on_focus_change(
+    stage: IslandStage,
+    pinned: bool,
+    in_context_menu: bool,
+    is_dragging: bool,
+    had_foreground: bool,
+    self_hwnd: isize,
+    initial_fg_hwnd: isize,
+    current_fg_hwnd: isize,
+) -> bool {
+    if stage != IslandStage::Expanded || pinned || in_context_menu || is_dragging {
+        return false;
+    }
+    if current_fg_hwnd == self_hwnd {
+        return false;
+    }
+    if had_foreground {
+        true
+    } else {
+        current_fg_hwnd != 0 && current_fg_hwnd != initial_fg_hwnd
+    }
+}
+
+#[inline]
+fn current_mouse_buttons_down() -> bool {
+    unsafe {
+        ((GetAsyncKeyState(0x01) as u16 & 0x8000) != 0)
+            || ((GetAsyncKeyState(0x02) as u16 & 0x8000) != 0)
+            || ((GetAsyncKeyState(0x04) as u16 & 0x8000) != 0)
+    }
 }
 
 /// Clamps window horizontal coordinate `x` so the centered Notch/Control Center stays strictly inside `[mon_left, mon_right]`.
@@ -710,6 +750,10 @@ struct AppShell {
     last_compact_audio_check: Instant,
     last_battery_fallback_poll: Instant,
     prev_outside_click_down: bool,
+    expanded_had_foreground: bool,
+    expanded_initial_fg: HWND,
+    in_context_menu: bool,
+    last_external_collapse: Option<Instant>,
 
     // Interaction state (ZERO hover expansion!)
     active_tab: ActiveTab,
@@ -866,6 +910,10 @@ impl AppShell {
             last_compact_audio_check: Instant::now(),
             last_battery_fallback_poll: Instant::now(),
             prev_outside_click_down: false,
+            expanded_had_foreground: false,
+            expanded_initial_fg: HWND::default(),
+            in_context_menu: false,
+            last_external_collapse: None,
             active_tab,
             scroll_offset: 0,
             mouse_logical: None,
@@ -929,30 +977,94 @@ impl AppShell {
         self.esc_hotkey_registered = enable;
     }
 
-    /// Toggles keyboard activation safely ONLY while actively typing in Wi-Fi / Hotspot input fields.
+    /// Enables normal Win32 foreground activation while Expanded (so Windows delivers instant
+    /// `WM_ACTIVATE(WA_INACTIVE)` / `WM_ACTIVATEAPP(0)` when clicking another app or pressing Alt+Tab),
+    /// and restores `WS_EX_NOACTIVATE` when collapsed back to the top Notch.
+    fn set_window_activatable(&self, activatable: bool) {
+        unsafe {
+            let ex = GetWindowLongPtrW(self.hwnd, GWL_EXSTYLE) as u32;
+            let new_ex = if activatable {
+                ex & !WS_EX_NOACTIVATE.0
+            } else {
+                ex | WS_EX_NOACTIVATE.0
+            };
+            if new_ex != ex {
+                SetWindowLongPtrW(self.hwnd, GWL_EXSTYLE, new_ex as isize);
+            }
+            if activatable {
+                let _ = SetForegroundWindow(self.hwnd);
+                let _ = SetFocus(self.hwnd);
+            }
+        }
+    }
+
+    fn collapse_from_external_focus(&mut self) {
+        if self.stage == IslandStage::Expanded {
+            self.last_external_collapse = Some(Instant::now());
+            self.set_stage(IslandStage::Compact);
+        }
+    }
+
+    fn on_focus_lost_check(&mut self) {
+        let fg = unsafe { GetForegroundWindow() };
+        if fg == self.hwnd {
+            self.expanded_had_foreground = true;
+            return;
+        }
+        if should_auto_minimize_on_focus_change(
+            self.stage,
+            self.config.pinned,
+            self.in_context_menu,
+            self.dragging.is_some(),
+            true,
+            self.hwnd.0 as isize,
+            self.expanded_initial_fg.0 as isize,
+            fg.0 as isize,
+        ) {
+            self.collapse_from_external_focus();
+        }
+    }
+
+    fn on_expanded_focus_watch(&mut self) {
+        if self.stage != IslandStage::Expanded {
+            unsafe {
+                let _ = KillTimer(self.hwnd, TIMER_EXPANDED_WATCH);
+            }
+            return;
+        }
+        let fg = unsafe { GetForegroundWindow() };
+        if fg == self.hwnd {
+            self.expanded_had_foreground = true;
+        } else if should_auto_minimize_on_focus_change(
+            self.stage,
+            self.config.pinned,
+            self.in_context_menu,
+            self.dragging.is_some(),
+            self.expanded_had_foreground,
+            self.hwnd.0 as isize,
+            self.expanded_initial_fg.0 as isize,
+            fg.0 as isize,
+        ) {
+            self.collapse_from_external_focus();
+            return;
+        }
+
+        self.check_outside_click_close();
+    }
+
+    /// Toggles keyboard input focus inside Wi-Fi / Hotspot fields while preserving Expanded activation.
     fn set_text_focus(&mut self, next: TextFieldFocus) {
         if self.text_focus == next {
             return;
         }
-        let was_typing = self.text_focus != TextFieldFocus::None;
         let now_typing = next != TextFieldFocus::None;
         self.text_focus = next;
         self.caret_visible = true;
 
-        if was_typing != now_typing {
-            unsafe {
-                let ex = GetWindowLongPtrW(self.hwnd, GWL_EXSTYLE) as u32;
-                let new_ex = if now_typing {
-                    ex & !WS_EX_NOACTIVATE.0
-                } else {
-                    ex | WS_EX_NOACTIVATE.0
-                };
-                SetWindowLongPtrW(self.hwnd, GWL_EXSTYLE, new_ex as isize);
-                if now_typing {
-                    let _ = SetForegroundWindow(self.hwnd);
-                    let _ = SetFocus(self.hwnd);
-                }
-            }
+        if now_typing {
+            self.set_window_activatable(true);
+        } else if self.stage == IslandStage::Compact {
+            self.set_window_activatable(false);
         }
         self.render_and_present();
     }
@@ -1085,6 +1197,11 @@ impl AppShell {
         if next == IslandStage::Compact {
             self.set_text_focus(TextFieldFocus::None);
             self.set_esc_hotkey(false);
+            unsafe {
+                let _ = KillTimer(self.hwnd, TIMER_EXPANDED_WATCH);
+            }
+            self.expanded_had_foreground = false;
+            self.expanded_initial_fg = HWND::default();
             self.clear_wifi_password_state();
             if self.bt_scanning {
                 self.bt_scan_stop.store(true, Ordering::Relaxed);
@@ -1096,7 +1213,7 @@ impl AppShell {
 
         self.stage = next;
         self.stage_changed_at = Instant::now();
-        self.prev_outside_click_down = false;
+        self.prev_outside_click_down = current_mouse_buttons_down();
 
         if next == IslandStage::Expanded {
             self.scroll_offset = 0;
@@ -1107,7 +1224,19 @@ impl AppShell {
             self.clamp_to_current_monitor(tw);
             let target_rect = self.renderer.island_rect_for(tw, th);
             self.apply_hit_region(&target_rect);
+
+            // Activate Expanded flyout so clicking any other app or switching focus auto-minimizes to Notch!
+            self.set_window_activatable(true);
+            let fg = unsafe { GetForegroundWindow() };
+            self.expanded_had_foreground = fg == self.hwnd;
+            self.expanded_initial_fg = fg;
+            unsafe {
+                let _ = SetTimer(self.hwnd, TIMER_EXPANDED_WATCH, 40, None);
+            }
         } else {
+            // Restore non-activating top Notch style when collapsed
+            self.set_window_activatable(false);
+
             // Restore saved X anchor cleanly if it was temporarily nudged for wide expanded tab
             if let Some(saved_x) = self.config.island_x {
                 let (tw, _, _) = self.target_geometry();
@@ -1392,27 +1521,28 @@ impl AppShell {
     fn check_outside_click_close(&mut self) {
         if self.stage != IslandStage::Expanded
             || self.config.pinned
+            || self.in_context_menu
             || self.dragging.is_some()
-            || self.stage_changed_at.elapsed() < Duration::from_millis(220)
+            || self.stage_changed_at.elapsed() < Duration::from_millis(60)
         {
-            self.prev_outside_click_down = false;
+            self.prev_outside_click_down = current_mouse_buttons_down();
             return;
         }
-        let down = unsafe {
-            ((GetAsyncKeyState(0x01) as u16 & 0x8000) != 0)
-                || ((GetAsyncKeyState(0x02) as u16 & 0x8000) != 0)
-        };
+        let down = current_mouse_buttons_down();
         if down && !self.prev_outside_click_down {
             let mut pt = POINT::default();
             if unsafe { GetCursorPos(&mut pt).is_ok() } {
                 let lx = (pt.x - self.win_x) as f32 / self.renderer.scale;
                 let ly = (pt.y - self.win_y) as f32 / self.renderer.scale;
-                let mut r = self.current_island_rect();
+                let (tw, th, _) = self.target_geometry();
+                let mut r = self
+                    .renderer
+                    .island_rect_for(self.cur_w.max(tw), self.cur_h.max(th));
                 let ear = self.renderer.theme.notch_ear_r;
                 r.x -= ear;
                 r.w += ear * 2.0;
                 if !r.contains(lx, ly) {
-                    self.set_stage(IslandStage::Compact);
+                    self.collapse_from_external_focus();
                 }
             }
         }
@@ -2875,6 +3005,7 @@ impl AppShell {
 
             let mut pt = POINT::default();
             let _ = GetCursorPos(&mut pt);
+            self.in_context_menu = true;
             let _ = SetForegroundWindow(self.hwnd);
             let cmd = TrackPopupMenu(
                 menu,
@@ -2886,6 +3017,7 @@ impl AppShell {
                 None,
             );
             let _ = DestroyMenu(menu);
+            self.in_context_menu = false;
 
             match cmd.0 as usize {
                 MENU_TOGGLE => self.toggle_expanded(),
@@ -2910,6 +3042,14 @@ impl AppShell {
                 }
                 _ => {}
             }
+
+            if cmd.0 == 0
+                && self.stage == IslandStage::Expanded
+                && !self.config.pinned
+                && GetForegroundWindow() != self.hwnd
+            {
+                self.collapse_from_external_focus();
+            }
         }
     }
 }
@@ -2931,6 +3071,7 @@ impl Drop for AppShell {
                 let _ = UnregisterPowerSettingNotification(h);
             }
             let _ = KillTimer(self.hwnd, TIMER_IDLE_POLL);
+            let _ = KillTimer(self.hwnd, TIMER_EXPANDED_WATCH);
             let _ = UnregisterHotKey(self.hwnd, HOTKEY_ID_TOGGLE);
             if !self.tray_icon.0.is_null() {
                 let _ = DestroyIcon(self.tray_icon);
@@ -3056,6 +3197,20 @@ unsafe extern "system" fn island_wnd_proc(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
+    // Queue focus-loss verification asynchronously to avoid synchronous Win32 re-entrancy into `&mut AppShell`.
+    if msg == WM_ACTIVATE_MSG {
+        if (wparam.0 & 0xFFFF) == 0 {
+            let _ = PostMessageW(hwnd, WM_FOCUS_LOST_CHECK, WPARAM(0), LPARAM(0));
+        }
+        return DefWindowProcW(hwnd, msg, wparam, lparam);
+    }
+    if msg == WM_ACTIVATEAPP_MSG {
+        if wparam.0 == 0 {
+            let _ = PostMessageW(hwnd, WM_FOCUS_LOST_CHECK, WPARAM(0), LPARAM(0));
+        }
+        return DefWindowProcW(hwnd, msg, wparam, lparam);
+    }
+
     let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut AppShell;
     if ptr.is_null() {
         return DefWindowProcW(hwnd, msg, wparam, lparam);
@@ -3088,9 +3243,15 @@ unsafe extern "system" fn island_wnd_proc(
             shell.on_vsync_tick();
             LRESULT(0)
         }
+        WM_FOCUS_LOST_CHECK => {
+            shell.on_focus_lost_check();
+            LRESULT(0)
+        }
         WM_TIMER => {
             if wparam.0 == TIMER_IDLE_POLL {
                 shell.on_idle_poll();
+            } else if wparam.0 == TIMER_EXPANDED_WATCH {
+                shell.on_expanded_focus_watch();
             }
             LRESULT(0)
         }
@@ -3184,7 +3345,13 @@ unsafe extern "system" fn island_wnd_proc(
         WM_TRAYICON => {
             let evt = (lparam.0 & 0xFFFF) as u32;
             if evt == WM_LBUTTONUP {
-                shell.toggle_expanded();
+                let recently_auto_collapsed = shell.stage == IslandStage::Compact
+                    && shell
+                        .last_external_collapse
+                        .is_some_and(|t| t.elapsed() < Duration::from_millis(350));
+                if !recently_auto_collapsed {
+                    shell.toggle_expanded();
+                }
             } else if evt == WM_RBUTTONUP {
                 shell.show_context_menu();
             }
@@ -3439,5 +3606,74 @@ mod tests {
         // Secondary monitor to the left: -1920..0
         assert_eq!(clamp_notch_x_to_monitor(-2500, 584, 556, -1920, 0), -1920 - 14);
         assert_eq!(clamp_notch_x_to_monitor(100, 584, 556, -1920, 0), -556 - 14);
+    }
+
+    #[test]
+    fn expanded_auto_minimizes_on_focus_loss_unless_pinned_or_dragging() {
+        // Normal case: Expanded had foreground (hwnd=100), user clicks Chrome (hwnd=200) -> minimize
+        assert!(should_auto_minimize_on_focus_change(
+            IslandStage::Expanded,
+            false,
+            false,
+            false,
+            true,
+            100,
+            100,
+            200
+        ));
+        // Still focused on Nyxibel (hwnd=100) -> stay open
+        assert!(!should_auto_minimize_on_focus_change(
+            IslandStage::Expanded,
+            false,
+            false,
+            false,
+            true,
+            100,
+            100,
+            100
+        ));
+        // Pinned open -> stay open even when another app is clicked
+        assert!(!should_auto_minimize_on_focus_change(
+            IslandStage::Expanded,
+            true,
+            false,
+            false,
+            true,
+            100,
+            100,
+            200
+        ));
+        // Mid slider/header drag or in context menu -> stay open
+        assert!(!should_auto_minimize_on_focus_change(
+            IslandStage::Expanded,
+            false,
+            true,
+            false,
+            true,
+            100,
+            100,
+            200
+        ));
+        assert!(!should_auto_minimize_on_focus_change(
+            IslandStage::Expanded,
+            false,
+            false,
+            true,
+            true,
+            100,
+            100,
+            200
+        ));
+        // Foreground-lock fallback: Nyxibel couldn't take foreground (initial=200), user switches to 300 -> minimize
+        assert!(should_auto_minimize_on_focus_change(
+            IslandStage::Expanded,
+            false,
+            false,
+            false,
+            false,
+            100,
+            200,
+            300
+        ));
     }
 }

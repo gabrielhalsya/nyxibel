@@ -40,13 +40,11 @@ use windows::Win32::Graphics::Direct3D11::{
     D3D11_CREATE_DEVICE_SINGLETHREADED, D3D11_SDK_VERSION,
 };
 use windows::Win32::Graphics::Dwm::{
-    DwmGetColorizationColor, DwmSetWindowAttribute, DWMWCP_ROUND, DWMWA_USE_IMMERSIVE_DARK_MODE,
+    DwmSetWindowAttribute, DWMWCP_ROUND, DWMWA_USE_IMMERSIVE_DARK_MODE,
     DWMWA_WINDOW_CORNER_PREFERENCE, DWMWINDOWATTRIBUTE,
 };
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
-use windows::Win32::Graphics::Gdi::{
-    BeginPaint, CreateBitmap, DeleteObject, EndPaint, InvalidateRect, PAINTSTRUCT,
-};
+use windows::Win32::Graphics::Gdi::{BeginPaint, EndPaint, InvalidateRect, PAINTSTRUCT};
 use windows::Win32::NetworkManagement::WiFi::{
     WlanCloseHandle, WlanEnumInterfaces, WlanFreeMemory, WlanOpenHandle, WLAN_INTERFACE_INFO_LIST,
 };
@@ -65,14 +63,14 @@ use windows::Win32::UI::HiDpi::{
     GetDpiForSystem, SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    AdjustWindowRectEx, CreateIconIndirect, CreateWindowExW, DefWindowProcW, DestroyIcon,
-    DestroyWindow, DispatchMessageW, GetClientRect, GetMessageW, GetSystemMetrics,
-    GetWindowLongPtrW, LoadCursorW, PostMessageW, PostQuitMessage, RegisterClassExW, SendMessageW,
-    SetCursor, SetWindowLongPtrW, ShowWindow, TranslateMessage, CS_HREDRAW, CS_VREDRAW,
-    GWLP_USERDATA, HICON, ICONINFO, ICON_BIG, ICON_SMALL, IDC_ARROW, IDC_HAND, MSG, SM_CXSCREEN,
-    SM_CYSCREEN, SW_SHOWNORMAL, WM_APP, WM_CLOSE, WM_DESTROY, WM_ERASEBKGND, WM_LBUTTONDOWN,
-    WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_PAINT, WM_SETICON, WNDCLASSEXW, WS_CAPTION, WS_EX_APPWINDOW,
-    WS_MINIMIZEBOX, WS_OVERLAPPED, WS_SYSMENU,
+    AdjustWindowRectEx, CreateWindowExW, DefWindowProcW, DestroyIcon, DestroyWindow,
+    DispatchMessageW, GetClientRect, GetMessageW, GetSystemMetrics, GetWindowLongPtrW, HICON,
+    LoadCursorW, PostMessageW, PostQuitMessage, RegisterClassExW, SendMessageW, SetCursor,
+    SetWindowLongPtrW, ShowWindow, TranslateMessage, CS_HREDRAW, CS_VREDRAW, GWLP_USERDATA,
+    ICON_BIG, ICON_SMALL, IDC_ARROW, IDC_HAND, MSG, SM_CXSCREEN, SM_CYSCREEN, SW_SHOWNORMAL,
+    WM_APP, WM_CLOSE, WM_DESTROY, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDOWN, WM_MOUSEMOVE,
+    WM_MOUSEWHEEL, WM_PAINT, WM_SETICON, WM_SETTINGCHANGE, WNDCLASSEXW, WS_CAPTION,
+    WS_EX_APPWINDOW, WS_MINIMIZEBOX, WS_OVERLAPPED, WS_SYSMENU,
 };
 
 use d2d::{ColorF, D2dContext, PaintCanvas, PaintResources};
@@ -83,41 +81,38 @@ const SETUP_CLASS_NAME: PCWSTR = w!("NyxibelFluentSetupWnd");
 const WM_SETUP_DONE: u32 = WM_APP + 21;
 const HR_D2DERR_RECREATE_TARGET: HRESULT = HRESULT(0x8899_000Cu32 as i32);
 
-const LOGICAL_W: f32 = 560.0;
-const LOGICAL_H: f32 = 478.0;
+const LOGICAL_W: f32 = 480.0;
+const LOGICAL_H: f32 = 388.0;
+const POLICY_VIS: usize = 9;
 
 const POLICY_LINES: &[(&str, bool)] = &[
-    ("PRIVACY & SECURITY POLICY", true),
-    ("1. 100% Offline & Zero Telemetry", true),
-    ("   Nyxibel runs strictly locally on your PC. It never collects analytics,", false),
-    ("   crash logs, usage metrics, or personal data, and makes zero network", false),
-    ("   calls to external servers.", false),
+    ("PRIVACY & SECURITY", true),
+    ("1. Offline, no telemetry", true),
+    ("   Nyxibel runs locally. It collects no analytics, crash logs or", false),
+    ("   personal data and makes no calls to external servers.", false),
     ("", false),
-    ("2. Zero Credential Storage or Logging", true),
-    ("   Wi-Fi and Mobile Hotspot passwords entered in Nyxibel are passed", false),
-    ("   directly to official Windows networking APIs (wlanapi.dll / WinRT)", false),
-    ("   and are NEVER written to settings.ini, logs, or plaintext files.", false),
+    ("2. No credential storage", true),
+    ("   Wi-Fi and hotspot passwords go straight to Windows networking", false),
+    ("   APIs and are never written to settings.ini, logs or disk.", false),
     ("", false),
-    ("3. User-Level Install & Windows Permissions", true),
-    ("   Installs only inside %LOCALAPPDATA%\\Programs\\Nyxibel and HKCU.", false),
-    ("   No Administrator privileges, no UAC prompt, no kernel drivers, no", false),
-    ("   background Windows services, and no cmd.exe scripts are used.", false),
-    ("   Local OS APIs accessed: WASAPI Audio, Native Wi-Fi/Hotspot/BT,", false),
-    ("   Power/Battery Status, and Display Brightness (LCD / DDC-CI).", false),
+    ("3. Current user only", true),
+    ("   Installs to %LOCALAPPDATA%\\Programs\\Nyxibel and HKCU.", false),
+    ("   No administrator rights, no drivers, no background services.", false),
     ("", false),
-    ("MIT OPEN-SOURCE SOFTWARE LICENSE", true),
+    ("MIT LICENSE", true),
     ("Copyright (c) 2026 Gabriel", false),
-    ("Permission is hereby granted, free of charge, to any person obtaining", false),
-    ("a copy of this software and associated documentation files (the", false),
-    ("\"Software\"), to deal in the Software without restriction, including", false),
-    ("without limitation the rights to use, copy, modify, merge, publish,", false),
-    ("distribute, sublicense, and/or sell copies of the Software, subject", false),
-    ("to including this copyright and permission notice in all copies.", false),
+    ("Permission is hereby granted, free of charge, to any person", false),
+    ("obtaining a copy of this software and associated documentation", false),
+    ("files (the \"Software\"), to deal in the Software without", false),
+    ("restriction, including without limitation the rights to use,", false),
+    ("copy, modify, merge, publish, distribute, sublicense, and/or", false),
+    ("sell copies of the Software, subject to including this copyright", false),
+    ("and permission notice in all copies.", false),
     ("", false),
     ("THE SOFTWARE IS PROVIDED \"AS IS\", WITHOUT WARRANTY OF ANY KIND,", false),
     ("EXPRESS OR IMPLIED, INCLUDING MERCHANTABILITY OR FITNESS FOR A", false),
-    ("PARTICULAR PURPOSE. IN NO EVENT SHALL THE AUTHORS BE LIABLE FOR ANY", false),
-    ("CLAIM, DAMAGES, OR OTHER LIABILITY ARISING FROM THE SOFTWARE.", false),
+    ("PARTICULAR PURPOSE. IN NO EVENT SHALL THE AUTHORS BE LIABLE FOR", false),
+    ("ANY CLAIM, DAMAGES, OR OTHER LIABILITY ARISING FROM THE SOFTWARE.", false),
 ];
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -127,6 +122,7 @@ enum CheckSeverity {
     Fail,
 }
 
+#[allow(dead_code)]
 #[derive(Clone)]
 struct CompatCheckItem {
     title: String,
@@ -134,6 +130,7 @@ struct CompatCheckItem {
     severity: CheckSeverity,
 }
 
+#[allow(dead_code)]
 #[derive(Clone)]
 struct SystemCompatReport {
     checks: Vec<CompatCheckItem>,
@@ -143,21 +140,9 @@ struct SystemCompatReport {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum WizardPage {
-    Compatibility,
-    Policy,
+    Terms,
     Options,
     Progress,
-}
-
-impl WizardPage {
-    fn index(self) -> usize {
-        match self {
-            WizardPage::Compatibility => 0,
-            WizardPage::Policy => 1,
-            WizardPage::Options => 2,
-            WizardPage::Progress => 3,
-        }
-    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -174,8 +159,6 @@ enum SetupAction {
     Back,
     Next,
     ToggleAcceptPolicy,
-    ScrollPolicyUp,
-    ScrollPolicyDown,
     ToggleStartMenu,
     ToggleDesktopShortcut,
     ToggleAutostart,
@@ -183,6 +166,13 @@ enum SetupAction {
     InstallOrFinish,
     Uninstall,
     Close,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BtnKind {
+    Primary,
+    Secondary,
+    Danger,
 }
 
 #[derive(Clone, Copy)]
@@ -202,14 +192,77 @@ impl RectF {
     }
 }
 
+type Rgb = (u8, u8, u8);
+
+/// Flat, neutral palette that follows the Windows app theme.
+struct Pal {
+    bg: Rgb,
+    surface: Rgb,
+    border: Rgb,
+    text: Rgb,
+    subtext: Rgb,
+    muted: Rgb,
+    cta_bg: Rgb,
+    cta_hover: Rgb,
+    cta_fg: Rgb,
+    sec_bg: Rgb,
+    sec_hover: Rgb,
+    sec_fg: Rgb,
+    accent: Rgb,
+    danger: Rgb,
+}
+
+impl Pal {
+    fn new(light: bool) -> Self {
+        if light {
+            Self {
+                bg: (250, 250, 250),
+                surface: (255, 255, 255),
+                border: (228, 228, 231),
+                text: (9, 9, 11),
+                subtext: (82, 82, 91),
+                muted: (113, 113, 122),
+                cta_bg: (24, 24, 27),
+                cta_hover: (39, 39, 42),
+                cta_fg: (250, 250, 250),
+                sec_bg: (244, 244, 245),
+                sec_hover: (228, 228, 231),
+                sec_fg: (24, 24, 27),
+                accent: (2, 132, 199),
+                danger: (220, 38, 38),
+            }
+        } else {
+            Self {
+                bg: (17, 17, 19),
+                surface: (24, 24, 27),
+                border: (39, 39, 42),
+                text: (250, 250, 250),
+                subtext: (161, 161, 170),
+                muted: (113, 113, 122),
+                cta_bg: (244, 244, 245),
+                cta_hover: (228, 228, 231),
+                cta_fg: (9, 9, 11),
+                sec_bg: (28, 28, 32),
+                sec_hover: (39, 39, 44),
+                sec_fg: (228, 228, 231),
+                accent: (56, 189, 248),
+                danger: (248, 113, 113),
+            }
+        }
+    }
+}
+
+fn col(c: Rgb) -> ColorF {
+    ColorF::from_rgba8(c.0, c.1, c.2, 255)
+}
+
 enum WorkerDone {
     Installed(Result<PathBuf, String>),
     Uninstalled(Result<(), String>),
 }
 
 struct SetupViewState {
-    accent: ColorF,
-    accent_rgb: (u8, u8, u8),
+    light: bool,
     already_installed: bool,
     installed_ver: Option<String>,
     install_path_display: String,
@@ -234,7 +287,6 @@ struct SetupApp {
     icon: HICON,
     view: SetupViewState,
     hits: Vec<(RectF, SetupAction)>,
-    policy_box_rect: Option<RectF>,
     tx: Sender<WorkerDone>,
     rx: Receiver<WorkerDone>,
 }
@@ -242,8 +294,7 @@ struct SetupApp {
 impl SetupApp {
     fn new(hwnd: HWND, scale: f32) -> Result<Self, String> {
         let ctx = D2dContext::new()?;
-        let accent_rgb = read_win11_accent_rgb().unwrap_or((96, 205, 255));
-        let accent = ColorF::from_rgba8(accent_rgb.0, accent_rgb.1, accent_rgb.2, 255);
+        let (light, _) = d2d::query_windows_light_theme();
 
         let already_installed = installer::is_installed();
         let installed_ver = installer::installed_version();
@@ -260,15 +311,15 @@ impl SetupApp {
         };
 
         let status_text = if !compat.can_install {
-            String::from("This PC does not meet the minimum requirements for Nyxibel.")
+            String::from("This PC does not meet the minimum requirements.")
         } else if already_installed {
-            String::from("Existing Nyxibel installation detected. Proceed to update or uninstall.")
+            String::from("An existing installation was found and will be updated.")
         } else {
-            String::from("Ready for user-level Windows 10/11 setup (zero admin rights required).")
+            String::from("Ready to install.")
         };
 
         let (tx, rx) = channel();
-        let icon = unsafe { create_setup_icon(accent_rgb) };
+        let icon = unsafe { d2d::create_nyxibel_hicon(32, light, true) };
 
         let mut app = Self {
             hwnd,
@@ -277,13 +328,12 @@ impl SetupApp {
             rt: None,
             icon,
             view: SetupViewState {
-                accent,
-                accent_rgb,
+                light,
                 already_installed,
                 installed_ver,
                 install_path_display,
                 compat,
-                page: WizardPage::Compatibility,
+                page: WizardPage::Terms,
                 policy_accepted: false,
                 policy_scroll: 0,
                 opt_start_menu: true,
@@ -295,7 +345,6 @@ impl SetupApp {
                 mouse_logical: None,
             },
             hits: Vec::new(),
-            policy_box_rect: None,
             tx,
             rx,
         };
@@ -370,9 +419,8 @@ impl SetupApp {
         unsafe {
             hwnd_rt.BeginDraw();
             if let Ok(base) = hwnd_rt.cast::<ID2D1RenderTarget>() {
-                let (hits, pbox) = render_setup_scene(&self.view, &mut self.ctx, &base, &res);
+                let (hits, _) = render_setup_scene(&self.view, &mut self.ctx, &base, &res);
                 self.hits = hits;
-                self.policy_box_rect = pbox;
             }
             if let Err(e) = hwnd_rt.EndDraw(None, None) {
                 if e.code() == HR_D2DERR_RECREATE_TARGET {
@@ -402,20 +450,40 @@ impl SetupApp {
 
     fn save_all_wizard_previews(&mut self, dir: &Path) {
         let _ = std::fs::create_dir_all(dir);
-        self.view.page = WizardPage::Compatibility;
-        self.save_preview_png(&dir.join("v6_setup_step1_compat.png"));
+        for (light, tag) in [(true, "light"), (false, "dark")] {
+            self.view.light = light;
+            self.view.policy_accepted = true;
+            self.view.phase = SetupPhase::Ready;
+            self.view.page = WizardPage::Terms;
+            self.save_preview_png(&dir.join(format!("v7_setup_{tag}_terms.png")));
+            self.view.page = WizardPage::Options;
+            self.save_preview_png(&dir.join(format!("v7_setup_{tag}_options.png")));
+            self.view.page = WizardPage::Progress;
+            self.view.phase = SetupPhase::Installed;
+            self.view.status_text = String::from("Installed. Nyxibel is now running.");
+            self.save_preview_png(&dir.join(format!("v7_setup_{tag}_done.png")));
+        }
+    }
 
-        self.view.page = WizardPage::Policy;
-        self.view.policy_accepted = true;
-        self.save_preview_png(&dir.join("v6_setup_step2_policy.png"));
-
-        self.view.page = WizardPage::Options;
-        self.save_preview_png(&dir.join("v6_setup_step3_options.png"));
-
-        self.view.page = WizardPage::Progress;
-        self.view.phase = SetupPhase::Installed;
-        self.view.status_text = String::from("Installed cleanly! Nyxibel Control Center is now running.");
-        self.save_preview_png(&dir.join("v6_setup_step4_done.png"));
+    fn on_theme_change(&mut self) {
+        let (light, _) = d2d::query_windows_light_theme();
+        if light == self.view.light {
+            return;
+        }
+        self.view.light = light;
+        unsafe {
+            apply_dwm(self.hwnd, light);
+            let next = d2d::create_nyxibel_hicon(32, light, true);
+            if !next.0.is_null() {
+                SendMessageW(self.hwnd, WM_SETICON, WPARAM(ICON_SMALL as usize), LPARAM(next.0 as isize));
+                SendMessageW(self.hwnd, WM_SETICON, WPARAM(ICON_BIG as usize), LPARAM(next.0 as isize));
+                let old = std::mem::replace(&mut self.icon, next);
+                if !old.0.is_null() {
+                    let _ = DestroyIcon(old);
+                }
+            }
+        }
+        self.invalidate();
     }
 
     fn hit_at(&self, lx: f32, ly: f32) -> Option<SetupAction> {
@@ -427,17 +495,28 @@ impl SetupApp {
         None
     }
 
-    fn on_wheel(&mut self, delta: i16) {
-        if self.view.page != WizardPage::Policy {
+    fn scroll_policy(&mut self, rows: i32) {
+        if self.view.page != WizardPage::Terms {
             return;
         }
-        let max_scroll = POLICY_LINES.len().saturating_sub(12);
-        if delta < 0 {
-            self.view.policy_scroll = (self.view.policy_scroll + 2).min(max_scroll);
-        } else {
-            self.view.policy_scroll = self.view.policy_scroll.saturating_sub(2);
-        }
+        let max_scroll = POLICY_LINES.len().saturating_sub(POLICY_VIS);
+        let cur = self.view.policy_scroll as i32;
+        self.view.policy_scroll = (cur + rows).clamp(0, max_scroll as i32) as usize;
         self.invalidate();
+    }
+
+    fn on_wheel(&mut self, delta: i16) {
+        self.scroll_policy(if delta < 0 { 2 } else { -2 });
+    }
+
+    fn on_key(&mut self, vk: u32) {
+        match vk {
+            0x26 => self.scroll_policy(-1),
+            0x28 => self.scroll_policy(1),
+            0x21 => self.scroll_policy(-(POLICY_VIS as i32)),
+            0x22 => self.scroll_policy(POLICY_VIS as i32),
+            _ => {}
+        }
     }
 
     fn on_click(&mut self, px: i32, py: i32) {
@@ -447,12 +526,10 @@ impl SetupApp {
             return;
         };
 
-        let max_scroll = POLICY_LINES.len().saturating_sub(12);
         match action {
             SetupAction::Back => {
                 self.view.page = match self.view.page {
-                    WizardPage::Policy => WizardPage::Compatibility,
-                    WizardPage::Options => WizardPage::Policy,
+                    WizardPage::Options => WizardPage::Terms,
                     WizardPage::Progress if self.view.phase == SetupPhase::Error => {
                         self.view.phase = SetupPhase::Ready;
                         WizardPage::Options
@@ -462,27 +539,16 @@ impl SetupApp {
                 self.invalidate();
             }
             SetupAction::Next => {
-                match self.view.page {
-                    WizardPage::Compatibility if self.view.compat.can_install => {
-                        self.view.page = WizardPage::Policy;
-                    }
-                    WizardPage::Policy if self.view.policy_accepted => {
-                        self.view.page = WizardPage::Options;
-                    }
-                    _ => {}
+                if self.view.page == WizardPage::Terms
+                    && self.view.compat.can_install
+                    && self.view.policy_accepted
+                {
+                    self.view.page = WizardPage::Options;
                 }
                 self.invalidate();
             }
             SetupAction::ToggleAcceptPolicy => {
                 self.view.policy_accepted = !self.view.policy_accepted;
-                self.invalidate();
-            }
-            SetupAction::ScrollPolicyUp => {
-                self.view.policy_scroll = self.view.policy_scroll.saturating_sub(3);
-                self.invalidate();
-            }
-            SetupAction::ScrollPolicyDown => {
-                self.view.policy_scroll = (self.view.policy_scroll + 3).min(max_scroll);
                 self.invalidate();
             }
             SetupAction::ToggleStartMenu => {
@@ -516,7 +582,7 @@ impl SetupApp {
                 }
                 self.view.page = WizardPage::Progress;
                 self.view.phase = SetupPhase::Busy;
-                self.view.status_text = String::from("Installing Nyxibel to LocalAppData...");
+                self.view.status_text = String::from("Copying files and registering Nyxibel…");
                 self.invalidate();
 
                 let sm = self.view.opt_start_menu;
@@ -545,7 +611,7 @@ impl SetupApp {
             SetupAction::Uninstall => {
                 self.view.page = WizardPage::Progress;
                 self.view.phase = SetupPhase::Busy;
-                self.view.status_text = String::from("Removing Nyxibel files, shortcuts & registry entries...");
+                self.view.status_text = String::from("Removing files, shortcuts and registry entries…");
                 self.invalidate();
 
                 let tx = self.tx.clone();
@@ -574,9 +640,9 @@ impl SetupApp {
                     self.view.installed_ver = Some(String::from(env!("CARGO_PKG_VERSION")));
                     self.view.phase = SetupPhase::Installed;
                     self.view.status_text = if self.view.opt_launch_after {
-                        String::from("Installed cleanly! Nyxibel Control Center is now running.")
+                        String::from("Installed. Nyxibel is now running.")
                     } else {
-                        String::from("Installed cleanly! Launch from Start Menu -> Nyxibel.")
+                        String::from("Installed. Find Nyxibel in the Start menu.")
                     };
                 }
                 WorkerDone::Installed(Err(e)) => {
@@ -587,7 +653,7 @@ impl SetupApp {
                     self.view.already_installed = false;
                     self.view.installed_ver = None;
                     self.view.phase = SetupPhase::Uninstalled;
-                    self.view.status_text = String::from("Nyxibel has been uninstalled cleanly.");
+                    self.view.status_text = String::from("Nyxibel has been removed.");
                 }
                 WorkerDone::Uninstalled(Err(e)) => {
                     self.view.phase = SetupPhase::Error;
@@ -609,96 +675,79 @@ impl Drop for SetupApp {
     }
 }
 
-/// Performs live, read-only Windows 10 & Windows 11 system compatibility & capability probes.
+/// Performs live, read-only Windows 10 & Windows 11 system compatibility probes.
 fn probe_system_compatibility(install_path: &str) -> SystemCompatReport {
     let mut checks = Vec::new();
     let mut can_install = true;
 
-    // 1. OS Version & Build (real registry read — immune to legacy manifest shim!)
     let (build, disp_ver) = read_windows_build_and_version();
     let (os_detail, os_sev) = if build >= 22000 {
         (
-            format!("Windows 11 {} (Build {}) — Fully supported", disp_ver, build),
+            format!("Windows 11 {} (build {})", disp_ver, build),
             CheckSeverity::Pass,
         )
     } else if build >= 19044 {
         (
-            format!("Windows 10 {} (Build {}) — Fully supported", disp_ver, build),
+            format!("Windows 10 {} (build {})", disp_ver, build),
             CheckSeverity::Pass,
         )
     } else if build >= 17763 {
         (
-            format!(
-                "Windows 10 (Build {}) — Ready (5-Band EQ needs Win10 21H2+)",
-                build
-            ),
+            format!("Windows 10 (build {}) · EQ needs 21H2+", build),
             CheckSeverity::Info,
         )
     } else if build > 0 {
         can_install = false;
         (
-            format!("Windows Build {} unsupported (requires Windows 10 1809+)", build),
+            format!("Windows build {} is not supported (needs 10 1809+)", build),
             CheckSeverity::Fail,
         )
     } else {
-        (
-            String::from("Windows 10 / 11 detected"),
-            CheckSeverity::Info,
-        )
+        (String::from("Windows 10 / 11"), CheckSeverity::Info)
     };
     checks.push(CompatCheckItem {
-        title: String::from("Operating System & Architecture (x64)"),
+        title: String::from("Operating system"),
         detail: os_detail,
         severity: os_sev,
     });
 
-    // 2. Native GPU / Fallback Graphics Probe (D3D11 HW -> WARP -> WIC)
     let (gpu_detail, gpu_sev) = probe_graphics_tier();
     checks.push(CompatCheckItem {
-        title: String::from("Graphics Engine (Direct2D / DirectComposition)"),
+        title: String::from("Graphics"),
         detail: gpu_detail,
         severity: gpu_sev,
     });
 
-    // 3. Disk Space & Zero-Admin User Permissions
     let free_mb = query_free_space_mb(install_path);
     let (disk_detail, disk_sev) = match free_mb {
-        Some(mb) if mb >= 20 => {
-            let gb = mb as f64 / 1024.0;
-            (
-                format!("{:.1} GB free (~2 MB needed) · Current User (no Admin/UAC)", gb),
-                CheckSeverity::Pass,
-            )
-        }
+        Some(mb) if mb >= 20 => (
+            format!("{:.1} GB free", mb as f64 / 1024.0),
+            CheckSeverity::Pass,
+        ),
         Some(mb) => {
             can_install = false;
             (
-                format!("Only {} MB free — at least 20 MB recommended", mb),
+                format!("Only {} MB free, at least 20 MB needed", mb),
                 CheckSeverity::Fail,
             )
         }
-        None => (
-            String::from("Current User folder writable (~2 MB needed, zero Admin)"),
-            CheckSeverity::Pass,
-        ),
+        None => (String::from("User folder is writable"), CheckSeverity::Pass),
     };
     checks.push(CompatCheckItem {
-        title: String::from("Storage & Permissions (No Admin Required)"),
+        title: String::from("Storage"),
         detail: disk_detail,
         severity: disk_sev,
     });
 
-    // 4. Live Optional Hardware Capability Detection (Desktops & Laptops adapt automatically)
     let has_wifi = probe_has_wifi_adapter();
     let has_bt = probe_has_bt_radio();
     let has_bat = probe_has_battery();
     let has_lcd = probe_has_internal_lcd();
-    let mut caps = Vec::new();
-    caps.push(if build >= 19044 || build == 0 {
-        "Audio+EQ"
+    let mut caps = vec![if build >= 19044 || build == 0 {
+        "Audio & EQ"
     } else {
-        "Audio Mixer"
-    });
+        "Audio"
+    }];
     if has_wifi {
         caps.push("Wi-Fi");
     }
@@ -711,32 +760,16 @@ fn probe_system_compatibility(install_path: &str) -> SystemCompatReport {
     if has_lcd {
         caps.push("Brightness");
     }
-    let hw_detail = if caps.len() >= 2 {
-        let mut s = format!("Detected: {}", caps.join(" · "));
-        if build >= 26100 && has_wifi {
-            s.push_str("  (Win11 scan: Location)");
-        }
-        s
-    } else {
-        String::from("Desktop mode — adapts cleanly for missing battery/wireless hardware")
-    };
     checks.push(CompatCheckItem {
-        title: String::from("Hardware & Feature Readiness"),
-        detail: hw_detail,
-        severity: CheckSeverity::Pass,
-    });
-
-    // 5. Runtime Dependencies Needed
-    checks.push(CompatCheckItem {
-        title: String::from("Required Runtimes & Dependencies"),
-        detail: String::from("None — self-contained native binary (no .NET, WebView2, or VC++)"),
+        title: String::from("Hardware"),
+        detail: caps.join(" · "),
         severity: CheckSeverity::Pass,
     });
 
     let summary_line = if can_install {
-        String::from("All system compatibility checks passed. Click Next to review Policy & License.")
+        String::from("Ready")
     } else {
-        String::from("One or more minimum requirements failed. Setup cannot continue on this PC.")
+        String::from("Setup cannot continue on this PC.")
     };
 
     SystemCompatReport {
@@ -823,10 +856,7 @@ fn probe_graphics_tier() -> (String, CheckSeverity) {
         .is_ok()
             && dev.is_some()
         {
-            return (
-                String::from("Tier 1 Hardware GPU (Direct3D 11 + DirectComposition)"),
-                CheckSeverity::Pass,
-            );
+            return (String::from("GPU accelerated"), CheckSeverity::Pass);
         }
         if D3D11CreateDevice(
             None,
@@ -842,16 +872,10 @@ fn probe_graphics_tier() -> (String, CheckSeverity) {
         .is_ok()
             && dev.is_some()
         {
-            return (
-                String::from("Tier 2 WARP SIMD Fallback (Entry-level / VM supported)"),
-                CheckSeverity::Pass,
-            );
+            return (String::from("Software rendering (WARP)"), CheckSeverity::Pass);
         }
     }
-    (
-        String::from("Tier 3 WIC Software Layered Mode (Safe Mode compatible)"),
-        CheckSeverity::Info,
-    )
+    (String::from("Basic software rendering"), CheckSeverity::Info)
 }
 
 fn query_free_space_mb(path_str: &str) -> Option<u64> {
@@ -933,6 +957,49 @@ fn probe_has_internal_lcd() -> bool {
     }
 }
 
+fn button(
+    canvas: &mut PaintCanvas,
+    p: &Pal,
+    r: RectF,
+    label: &str,
+    kind: BtnKind,
+    enabled: bool,
+    mouse: Option<(f32, f32)>,
+) {
+    let hov = enabled && is_hovered(&r, mouse);
+    let (fill, fg) = match kind {
+        BtnKind::Primary => (if hov { p.cta_hover } else { p.cta_bg }, p.cta_fg),
+        BtnKind::Secondary => (if hov { p.sec_hover } else { p.sec_bg }, p.sec_fg),
+        BtnKind::Danger => (if hov { p.sec_hover } else { p.sec_bg }, p.danger),
+    };
+    let a = if enabled { 1.0 } else { 0.4 };
+    canvas.fill_rrect(r.x, r.y, r.w, r.h, 6.0, col(fill).with_alpha(a));
+    let bold = kind == BtnKind::Primary;
+    let tw = canvas.measure_text(label, 11.4, bold);
+    canvas.draw_text(label, r.x + (r.w - tw) * 0.5, r.y + (r.h - 15.0) * 0.5, 11.4, bold, fg, a);
+}
+
+fn checkbox(canvas: &mut PaintCanvas, p: &Pal, row: &RectF, checked: bool, label: &str) {
+    let (bx, by, bs) = (row.x, row.y + 3.0, 16.0);
+    if checked {
+        canvas.fill_rrect(bx, by, bs, bs, 4.0, col(p.cta_bg));
+        canvas.stroke_path(
+            (bx + bs * 0.26, by + bs * 0.52),
+            false,
+            1.8,
+            col(p.cta_fg),
+            |sink| unsafe {
+                sink.AddLine(D2D_POINT_2F { x: bx + bs * 0.44, y: by + bs * 0.70 });
+                sink.AddLine(D2D_POINT_2F { x: bx + bs * 0.76, y: by + bs * 0.32 });
+            },
+        );
+    } else {
+        canvas.fill_rrect(bx, by, bs, bs, 4.0, col(p.surface));
+        canvas.stroke_rrect(bx + 0.5, by + 0.5, bs - 1.0, bs - 1.0, 4.0, 1.0, col(p.muted));
+    }
+    canvas.draw_text(label, row.x + 26.0, row.y + 4.0, 11.4, false, p.text, 1.0);
+}
+
 fn render_setup_scene(
     view: &SetupViewState,
     ctx: &mut D2dContext,
@@ -942,560 +1009,254 @@ fn render_setup_scene(
     let mut hits = Vec::new();
     let mut policy_box_out = None;
     let mut canvas = PaintCanvas::new(ctx, rt, res);
+    let p = Pal::new(view.light);
+    let mouse = view.mouse_logical;
 
-    let bg = ColorF::from_rgba8(24, 24, 27, 255);
-    let card = ColorF::from_rgba8(34, 34, 38, 255);
-    let card_dark = ColorF::from_rgba8(20, 20, 23, 255);
-    let card_border = ColorF::from_rgba8(54, 54, 60, 255);
-    let subtle_btn = ColorF::from_rgba8(44, 44, 50, 255);
-    let subtle_hover = ColorF::from_rgba8(58, 58, 66, 255);
-    let danger_bg = ColorF::from_rgba8(64, 32, 34, 255);
-    let danger_hover = ColorF::from_rgba8(86, 40, 42, 255);
-    let divider = ColorF::from_rgba8(255, 255, 255, 18);
+    canvas.clear(col(p.bg));
 
-    canvas.clear(bg);
-
-    let pad = 22.0;
+    let pad = 24.0;
     let inner_w = LOGICAL_W - pad * 2.0;
 
-    // 1. Header
-    canvas.fill_rrect(pad, 16.0, 40.0, 40.0, 10.0, card);
-    canvas.stroke_rrect(pad + 0.5, 16.5, 39.0, 39.0, 10.0, 1.0, card_border);
-    canvas.fill_rrect(pad + 11.0, 31.0, 4.0, 12.0, 2.0, view.accent);
-    canvas.fill_rrect(pad + 18.0, 25.0, 4.0, 22.0, 2.0, view.accent);
-    canvas.fill_rrect(pad + 25.0, 29.0, 4.0, 16.0, 2.0, view.accent);
-
-    canvas.draw_text("Nyxibel Setup", pad + 52.0, 16.0, 17.5, true, (246, 246, 248), 1.0);
-    let sub = format!(
-        "v{}  ·  Apple-Style Notch Control Center (Windows 10 & 11)",
-        env!("CARGO_PKG_VERSION")
+    // Header
+    canvas.draw_nyxibel_mark(pad, 15.0, 32.0, view.light, true);
+    canvas.draw_text("Nyxibel", pad + 44.0, 14.0, 15.5, true, p.text, 1.0);
+    canvas.draw_text(
+        &format!("Setup  ·  v{}", env!("CARGO_PKG_VERSION")),
+        pad + 44.0,
+        35.0,
+        10.6,
+        false,
+        p.muted,
+        1.0,
     );
-    canvas.draw_text(&sub, pad + 52.0, 40.0, 11.0, false, (164, 166, 174), 1.0);
-
     if view.already_installed {
-        let badge_txt = match &view.installed_ver {
+        let t = match &view.installed_ver {
             Some(v) => format!("Installed v{}", v),
             None => String::from("Installed"),
         };
-        let bw = canvas.measure_text(&badge_txt, 10.0, true) + 16.0;
-        let bx = LOGICAL_W - pad - bw;
-        canvas.fill_rrect(bx, 18.0, bw, 22.0, 6.0, ColorF::from_rgba8(38, 52, 44, 255));
-        canvas.draw_text(&badge_txt, bx + 8.0, 22.0, 10.0, true, (118, 218, 146), 1.0);
+        let tw = canvas.measure_text(&t, 10.6, false);
+        canvas.draw_text(&t, LOGICAL_W - pad - tw, 24.0, 10.6, false, p.muted, 1.0);
     }
+    canvas.fill_rrect(0.0, 62.0, LOGICAL_W, 1.0, 0.0, col(p.border));
 
-    // 2. 4-Step Wizard Breadcrumb Strip
-    let steps = ["1. Compatibility", "2. Policy & License", "3. Options & List", "4. Install"];
-    let step_y = 68.0;
-    let step_w = inner_w / 4.0;
-    let cur_idx = view.page.index();
-    for (i, label) in steps.iter().enumerate() {
-        let sx = pad + i as f32 * step_w;
-        let is_cur = i == cur_idx;
-        let is_done = i < cur_idx || view.phase == SetupPhase::Installed;
-        let col = if is_cur {
-            view.accent_rgb
-        } else if is_done {
-            (118, 218, 146)
-        } else {
-            (112, 114, 122)
-        };
-        canvas.draw_text(label, sx + 2.0, step_y, 10.6, is_cur, col, 1.0);
-        let bar_col = if is_cur {
-            view.accent
-        } else if is_done {
-            ColorF::from_rgba8(110, 212, 138, 220)
-        } else {
-            ColorF::from_rgba8(52, 52, 58, 255)
-        };
-        canvas.fill_rrect(sx, step_y + 19.0, step_w - 6.0, 2.5, 1.25, bar_col);
-    }
+    let mut left: Option<(&str, SetupAction, BtnKind)> = None;
+    let close_label;
+    let mut close_visible = true;
+    let primary: (&str, bool, SetupAction);
 
-    canvas.fill_rrect(0.0, 98.0, LOGICAL_W, 1.0, 0.0, divider);
-
-    // 3. Page Content Area (y = 110 .. 408)
-    let content_y = 110.0;
     match view.page {
-        WizardPage::Compatibility => {
+        WizardPage::Terms => {
+            let fail = view
+                .compat
+                .checks
+                .iter()
+                .find(|c| c.severity == CheckSeverity::Fail);
+            let (sys_txt, sys_col) = match fail {
+                Some(c) => (c.detail.clone(), p.danger),
+                None => (
+                    format!(
+                        "{}  ·  {}",
+                        view.compat.checks[0].detail, view.compat.checks[2].detail
+                    ),
+                    p.text,
+                ),
+            };
+            canvas.draw_text("System", pad, 78.0, 10.8, false, p.muted, 1.0);
+            canvas.draw_text(&truncate_end(&sys_txt, 62), pad + 74.0, 78.0, 10.8, false, sys_col, 1.0);
+            canvas.draw_text("Hardware", pad, 98.0, 10.8, false, p.muted, 1.0);
             canvas.draw_text(
-                "System Compatibility & Requirements Check",
-                pad,
-                content_y,
-                12.6,
-                true,
-                (242, 242, 246),
+                &truncate_end(&view.compat.checks[3].detail, 62),
+                pad + 74.0,
+                98.0,
+                10.8,
+                false,
+                p.subtext,
                 1.0,
             );
-            let mut ry = content_y + 24.0;
-            for item in &view.compat.checks {
-                let rh = 46.0;
-                canvas.fill_rrect(pad, ry, inner_w, rh, 8.0, card);
-                canvas.stroke_rrect(pad + 0.5, ry + 0.5, inner_w - 1.0, rh - 1.0, 8.0, 1.0, card_border);
 
-                let (badge, bg_c, txt_c) = match item.severity {
-                    CheckSeverity::Pass => (
-                        "PASS",
-                        ColorF::from_rgba8(34, 58, 42, 255),
-                        (118, 218, 146),
-                    ),
-                    CheckSeverity::Info => (
-                        "INFO",
-                        ColorF::from_rgba8(62, 52, 32, 255),
-                        (242, 198, 104),
-                    ),
-                    CheckSeverity::Fail => (
-                        "FAIL",
-                        ColorF::from_rgba8(74, 34, 36, 255),
-                        (255, 118, 118),
-                    ),
-                };
-                canvas.fill_rrect(pad + 10.0, ry + 13.0, 42.0, 20.0, 5.0, bg_c);
-                let bw = canvas.measure_text(badge, 9.4, true);
-                canvas.draw_text(badge, pad + 10.0 + (42.0 - bw) * 0.5, ry + 16.5, 9.4, true, txt_c, 1.0);
+            let pbox = RectF::new(pad, 124.0, inner_w, 150.0);
+            policy_box_out = Some(pbox);
+            canvas.fill_rrect(pbox.x, pbox.y, pbox.w, pbox.h, 6.0, col(p.surface));
+            canvas.stroke_rrect(pbox.x + 0.5, pbox.y + 0.5, pbox.w - 1.0, pbox.h - 1.0, 6.0, 1.0, col(p.border));
 
-                canvas.draw_text(&item.title, pad + 62.0, ry + 7.5, 11.2, true, (240, 240, 244), 1.0);
+            let max_scroll = POLICY_LINES.len().saturating_sub(POLICY_VIS);
+            let start = view.policy_scroll.min(max_scroll);
+            for (i, (line, bold)) in POLICY_LINES.iter().skip(start).take(POLICY_VIS).enumerate() {
+                if line.is_empty() {
+                    continue;
+                }
                 canvas.draw_text(
-                    &truncate_end(&item.detail, 76),
-                    pad + 62.0,
-                    ry + 24.5,
+                    line,
+                    pbox.x + 12.0,
+                    pbox.y + 8.0 + i as f32 * 15.4,
                     10.2,
-                    false,
-                    (172, 174, 182),
+                    *bold,
+                    if *bold { p.text } else { p.subtext },
                     1.0,
                 );
-                ry += rh + 7.0;
             }
-            canvas.draw_text(
-                &truncate_end(&view.compat.summary_line, 88),
-                pad,
-                396.0,
-                10.4,
-                false,
-                if view.compat.can_install {
-                    (118, 218, 146)
-                } else {
-                    (255, 118, 118)
-                },
-                1.0,
-            );
-        }
-
-        WizardPage::Policy => {
-            canvas.draw_text(
-                "Privacy Policy & Open-Source License (MIT)",
-                pad,
-                content_y,
-                12.6,
-                true,
-                (242, 242, 246),
-                1.0,
-            );
-
-            let pbox = RectF::new(pad, content_y + 24.0, inner_w, 224.0);
-            policy_box_out = Some(pbox);
-            canvas.fill_rrect(pbox.x, pbox.y, pbox.w, pbox.h, 8.0, card_dark);
-            canvas.stroke_rrect(pbox.x + 0.5, pbox.y + 0.5, pbox.w - 1.0, pbox.h - 1.0, 8.0, 1.0, card_border);
-
-            let vis_lines = 12usize;
-            let max_scroll = POLICY_LINES.len().saturating_sub(vis_lines);
-            let start = view.policy_scroll.min(max_scroll);
-            for (i, (line, bold)) in POLICY_LINES.iter().skip(start).take(vis_lines).enumerate() {
-                if !line.is_empty() {
-                    let ly = pbox.y + 10.0 + i as f32 * 17.0;
-                    canvas.draw_text(
-                        line,
-                        pbox.x + 12.0,
-                        ly,
-                        if *bold { 10.6 } else { 10.1 },
-                        *bold,
-                        if *bold { (242, 242, 246) } else { (186, 188, 196) },
-                        1.0,
-                    );
-                }
-            }
-
-            // Scrollbar track & thumb + subtle Up/Down buttons
-            let sb_x = pbox.x + pbox.w - 10.0;
-            let sb_y = pbox.y + 10.0;
-            let sb_h = pbox.h - 20.0;
-            canvas.fill_rrect(sb_x, sb_y, 4.0, sb_h, 2.0, ColorF::from_rgba8(44, 44, 50, 255));
             if max_scroll > 0 {
-                let thumb_h = (sb_h * (vis_lines as f32 / POLICY_LINES.len() as f32)).max(24.0);
-                let frac = start as f32 / max_scroll as f32;
-                let ty = sb_y + (sb_h - thumb_h) * frac;
-                canvas.fill_rrect(sb_x, ty, 4.0, thumb_h, 2.0, view.accent.with_alpha(0.75));
+                let track_h = pbox.h - 16.0;
+                let thumb_h = (track_h * POLICY_VIS as f32 / POLICY_LINES.len() as f32).max(24.0);
+                let ty = pbox.y + 8.0 + (track_h - thumb_h) * (start as f32 / max_scroll as f32);
+                canvas.fill_rrect(pbox.x + pbox.w - 8.0, ty, 3.0, thumb_h, 1.5, col(p.muted).with_alpha(0.55));
             }
 
-            let scroll_up = RectF::new(pbox.x + pbox.w - 94.0, pbox.y + pbox.h + 6.0, 42.0, 20.0);
-            let scroll_dn = RectF::new(pbox.x + pbox.w - 46.0, pbox.y + pbox.h + 6.0, 46.0, 20.0);
-            for (r, lbl, act) in [
-                (scroll_up, "Up", SetupAction::ScrollPolicyUp),
-                (scroll_dn, "Down", SetupAction::ScrollPolicyDown),
-            ] {
-                let h = is_hovered(&r, view.mouse_logical);
-                canvas.fill_rrect(r.x, r.y, r.w, r.h, 5.0, if h { subtle_hover } else { subtle_btn });
-                let lw = canvas.measure_text(lbl, 9.6, false);
-                canvas.draw_text(lbl, r.x + (r.w - lw) * 0.5, r.y + 3.2, 9.6, false, (210, 212, 220), 1.0);
-                hits.push((r, act));
-            }
-            canvas.draw_text(
-                "Scroll with mouse wheel or Up/Down to read full license & privacy terms.",
-                pad,
-                pbox.y + pbox.h + 8.5,
-                9.6,
-                false,
-                (136, 138, 146),
-                1.0,
-            );
+            let chk = RectF::new(pad, 288.0, inner_w, 24.0);
+            checkbox(&mut canvas, &p, &chk, view.policy_accepted, "I accept the MIT License and the privacy terms");
+            hits.push((chk, SetupAction::ToggleAcceptPolicy));
 
-            // Acceptance Checkbox
-            let chk_row = RectF::new(pad, 386.0, inner_w, 28.0);
-            draw_checkbox_row(
-                &mut canvas,
-                view,
-                &chk_row,
-                view.policy_accepted,
-                false,
-                "I have read and accept the Privacy Policy & MIT Open-Source License",
-                card,
+            if view.already_installed {
+                left = Some(("Uninstall", SetupAction::Uninstall, BtnKind::Danger));
+            }
+            close_label = "Cancel";
+            primary = (
+                "Continue",
+                view.compat.can_install && view.policy_accepted,
+                SetupAction::Next,
             );
-            hits.push((chk_row, SetupAction::ToggleAcceptPolicy));
         }
 
         WizardPage::Options => {
-            canvas.draw_text(
-                "What Will Be Installed & Setup Options",
-                pad,
-                content_y,
-                12.6,
-                true,
-                (242, 242, 246),
-                1.0,
-            );
-
-            // Exact List of Installed Components & Destination Card
-            let list_card_y = content_y + 24.0;
-            let list_card_h = 128.0;
-            canvas.fill_rrect(pad, list_card_y, inner_w, list_card_h, 8.0, card);
-            canvas.stroke_rrect(
-                pad + 0.5,
-                list_card_y + 0.5,
-                inner_w - 1.0,
-                list_card_h - 1.0,
-                8.0,
-                1.0,
-                card_border,
-            );
             let rows = [
-                (
-                    "Application:",
-                    truncate_middle(&format!("{}\\nyxibel.exe (~900 KB)", view.install_path_display), 58),
-                ),
-                (
-                    "Settings:",
-                    String::from("%LOCALAPPDATA%\\Nyxibel\\settings.ini (no passwords stored)"),
-                ),
-                (
-                    "Uninstall:",
-                    String::from("Registered in Windows Settings -> Apps -> Installed Apps (HKCU)"),
-                ),
-                (
-                    "User PATH:",
-                    String::from("Adds user install folder to HKCU\\Environment PATH"),
-                ),
-                (
-                    "Needed:",
-                    String::from("Zero extra runtimes · Zero Admin/UAC · Zero system file changes"),
-                ),
+                ("Location", truncate_middle(&format!("{}\\nyxibel.exe", view.install_path_display), 58)),
+                ("Settings", String::from("%LOCALAPPDATA%\\Nyxibel\\settings.ini")),
+                ("Access", String::from("Current user only (HKCU) · no administrator rights")),
             ];
             for (i, (k, v)) in rows.iter().enumerate() {
-                let ry = list_card_y + 10.0 + i as f32 * 22.0;
-                canvas.draw_text(k, pad + 12.0, ry, 10.4, true, (166, 168, 178), 1.0);
-                canvas.draw_text(v, pad + 92.0, ry, 10.4, false, (234, 236, 242), 1.0);
+                let y = 78.0 + i as f32 * 20.0;
+                canvas.draw_text(k, pad, y, 10.8, false, p.muted, 1.0);
+                canvas.draw_text(v, pad + 74.0, y, 10.8, false, p.text, 1.0);
             }
+            canvas.fill_rrect(pad, 146.0, inner_w, 1.0, 0.0, col(p.border));
 
-            // 4 Interactive Checkboxes
             let opts = [
-                (
-                    view.opt_start_menu,
-                    "Create Start Menu shortcut (Start -> Nyxibel)",
-                    SetupAction::ToggleStartMenu,
-                ),
-                (
-                    view.opt_desktop,
-                    "Create Desktop shortcut",
-                    SetupAction::ToggleDesktopShortcut,
-                ),
-                (
-                    view.opt_autostart,
-                    "Launch automatically when Windows starts (Current User)",
-                    SetupAction::ToggleAutostart,
-                ),
-                (
-                    view.opt_launch_after,
-                    "Launch Nyxibel Control Center after setup finishes",
-                    SetupAction::ToggleLaunchAfter,
-                ),
+                (view.opt_start_menu, "Start menu shortcut", SetupAction::ToggleStartMenu),
+                (view.opt_desktop, "Desktop shortcut", SetupAction::ToggleDesktopShortcut),
+                (view.opt_autostart, "Start automatically with Windows", SetupAction::ToggleAutostart),
+                (view.opt_launch_after, "Launch Nyxibel when finished", SetupAction::ToggleLaunchAfter),
             ];
             for (i, (checked, label, act)) in opts.iter().enumerate() {
-                let cy = list_card_y + list_card_h + 14.0 + i as f32 * 32.0;
-                let row = RectF::new(pad, cy, inner_w, 26.0);
-                draw_checkbox_row(&mut canvas, view, &row, *checked, false, label, card);
+                let row = RectF::new(pad, 162.0 + i as f32 * 34.0, inner_w, 24.0);
+                checkbox(&mut canvas, &p, &row, *checked, label);
                 hits.push((row, *act));
             }
+
+            left = Some(("Back", SetupAction::Back, BtnKind::Secondary));
+            close_label = "Cancel";
+            primary = (
+                if view.already_installed { "Update" } else { "Install" },
+                view.compat.can_install && view.policy_accepted,
+                SetupAction::InstallOrFinish,
+            );
         }
 
         WizardPage::Progress => {
             let heading = match view.phase {
-                SetupPhase::Busy => "Applying Changes...",
-                SetupPhase::Installed => "Nyxibel Setup Complete",
-                SetupPhase::Uninstalled => "Nyxibel Uninstalled",
-                SetupPhase::Error => "Setup Encountered an Error",
-                SetupPhase::Ready => "Ready to Install",
+                SetupPhase::Busy => "Working…",
+                SetupPhase::Installed => "Nyxibel is installed",
+                SetupPhase::Uninstalled => "Nyxibel was removed",
+                SetupPhase::Error => "Something went wrong",
+                SetupPhase::Ready => "Ready",
             };
-            canvas.draw_text(heading, pad, content_y, 13.5, true, (246, 246, 248), 1.0);
-
-            let status_col = match view.phase {
-                SetupPhase::Installed => (118, 218, 146),
-                SetupPhase::Error => (255, 118, 118),
-                _ => (182, 184, 192),
-            };
+            canvas.draw_text(heading, pad, 82.0, 15.0, true, p.text, 1.0);
             canvas.draw_text(
                 &truncate_end(&view.status_text, 72),
                 pad,
-                content_y + 24.0,
+                107.0,
                 11.0,
                 false,
-                status_col,
+                if view.phase == SetupPhase::Error { p.danger } else { p.subtext },
                 1.0,
             );
 
-            // Progress bar
-            let bar_y = content_y + 50.0;
-            canvas.fill_rrect(pad, bar_y, inner_w, 5.0, 2.5, ColorF::from_rgba8(50, 50, 56, 255));
+            canvas.fill_rrect(pad, 136.0, inner_w, 3.0, 1.5, col(p.border));
             let frac = match view.phase {
                 SetupPhase::Ready => 0.0,
                 SetupPhase::Busy => 0.58,
-                SetupPhase::Installed | SetupPhase::Uninstalled | SetupPhase::Error => 1.0,
+                _ => 1.0,
             };
             if frac > 0.0 {
-                let col = if view.phase == SetupPhase::Error {
-                    ColorF::from_rgba8(236, 95, 95, 255)
-                } else if view.phase == SetupPhase::Installed {
-                    ColorF::from_rgba8(110, 212, 138, 255)
-                } else {
-                    view.accent
-                };
-                canvas.fill_rrect(pad, bar_y, inner_w * frac, 5.0, 2.5, col);
+                let c = if view.phase == SetupPhase::Error { p.danger } else { p.accent };
+                canvas.fill_rrect(pad, 136.0, inner_w * frac, 3.0, 1.5, col(c));
             }
 
-            // Summary / Quick Tips Card
-            let info_y = bar_y + 22.0;
-            let info_h = 198.0;
-            canvas.fill_rrect(pad, info_y, inner_w, info_h, 9.0, card);
-            canvas.stroke_rrect(pad + 0.5, info_y + 0.5, inner_w - 1.0, info_h - 1.0, 9.0, 1.0, card_border);
+            if view.phase == SetupPhase::Installed {
+                let notes = [
+                    "Click the notch at the top of the screen to open controls.",
+                    "Click the clock for the calendar. Drag sideways to move it.",
+                    "Click anywhere else or press Esc to close. Alt + V toggles.",
+                ];
+                for (i, n) in notes.iter().enumerate() {
+                    canvas.draw_text(n, pad, 166.0 + i as f32 * 24.0, 10.8, false, p.subtext, 1.0);
+                }
+            }
 
-            let tips = if view.phase == SetupPhase::Uninstalled {
-                vec![
-                    ("Uninstall Summary", true),
-                    ("• Removed nyxibel.exe and install directory.", false),
-                    ("• Removed Start Menu & Desktop shortcuts.", false),
-                    ("• Removed Startup (HKCU\\Run) & Installed Apps registry entries.", false),
-                    ("• Removed Nyxibel entry from user PATH.", false),
-                ]
+            if view.phase == SetupPhase::Error {
+                left = Some(("Back", SetupAction::Back, BtnKind::Secondary));
+            }
+            close_visible = matches!(view.phase, SetupPhase::Ready | SetupPhase::Error);
+            close_label = if matches!(view.phase, SetupPhase::Installed | SetupPhase::Uninstalled) {
+                "Close"
             } else {
-                vec![
-                    ("Quick Controls Guide (Windows 10 & 11)", true),
-                    ("• Click the top Apple Notch to open or close the Control Center.", false),
-                    ("• Click Time / Date on the Notch to open Time & Calendar directly.", false),
-                    ("• Drag > 5px horizontally to move along the top bezel across monitors.", false),
-                    ("• Hover does nothing — no accidental activation while working.", false),
-                    ("• Click any other app, switch focus, or press Escape to auto-minimize · Alt+V.", false),
-                    ("• Right-click the Notch or System Tray icon for quick options.", false),
-                ]
+                "Cancel"
             };
-            for (i, (line, bold)) in tips.iter().enumerate() {
-                canvas.draw_text(
-                    line,
-                    pad + 14.0,
-                    info_y + 14.0 + i as f32 * 24.0,
-                    if *bold { 11.4 } else { 10.6 },
-                    *bold,
-                    if *bold { (244, 244, 248) } else { (194, 196, 204) },
-                    1.0,
-                );
-            }
+            primary = match view.phase {
+                SetupPhase::Busy => ("Working…", false, SetupAction::InstallOrFinish),
+                SetupPhase::Installed | SetupPhase::Uninstalled => {
+                    ("Finish", true, SetupAction::InstallOrFinish)
+                }
+                SetupPhase::Error => ("Retry", true, SetupAction::InstallOrFinish),
+                SetupPhase::Ready => ("Install", true, SetupAction::InstallOrFinish),
+            };
         }
     }
 
-    // 4. Footer Navigation Bar
-    canvas.fill_rrect(0.0, 422.0, LOGICAL_W, 1.0, 0.0, divider);
-    let btn_y = 434.0;
-    let btn_h = 32.0;
-
-    // Left-side button: Uninstall (on page 1 when installed) OR Back (on pages 2/3 or Error)
-    if view.page == WizardPage::Compatibility && view.already_installed {
-        let ubtn = RectF::new(pad, btn_y, 98.0, btn_h);
-        let h = is_hovered(&ubtn, view.mouse_logical);
-        canvas.fill_rrect(ubtn.x, ubtn.y, ubtn.w, ubtn.h, 6.0, if h { danger_hover } else { danger_bg });
-        let uw = canvas.measure_text("Uninstall", 11.8, false);
-        canvas.draw_text("Uninstall", ubtn.x + (ubtn.w - uw) * 0.5, ubtn.y + 7.8, 11.8, false, (255, 148, 148), 1.0);
-        hits.push((ubtn, SetupAction::Uninstall));
-    } else if matches!(view.page, WizardPage::Policy | WizardPage::Options)
-        || (view.page == WizardPage::Progress && view.phase == SetupPhase::Error)
-    {
-        let bbtn = RectF::new(pad, btn_y, 88.0, btn_h);
-        let h = is_hovered(&bbtn, view.mouse_logical);
-        canvas.fill_rrect(bbtn.x, bbtn.y, bbtn.w, bbtn.h, 6.0, if h { subtle_hover } else { subtle_btn });
-        let bw = canvas.measure_text("Back", 11.8, false);
-        canvas.draw_text("Back", bbtn.x + (bbtn.w - bw) * 0.5, bbtn.y + 7.8, 11.8, false, (226, 228, 234), 1.0);
-        hits.push((bbtn, SetupAction::Back));
+    // Footer
+    canvas.fill_rrect(0.0, 326.0, LOGICAL_W, 1.0, 0.0, col(p.border));
+    let (btn_y, btn_h) = (341.0, 32.0);
+    if let Some((label, act, kind)) = left {
+        let r = RectF::new(pad, btn_y, if kind == BtnKind::Danger { 92.0 } else { 76.0 }, btn_h);
+        button(&mut canvas, &p, r, label, kind, true, mouse);
+        hits.push((r, act));
     }
-
-    // Right-side buttons: Cancel/Close + Primary (Next / Install / Update / Finish)
-    let pri_btn = RectF::new(LOGICAL_W - pad - 116.0, btn_y, 116.0, btn_h);
-    let close_btn = RectF::new(pri_btn.x - 94.0, btn_y, 84.0, btn_h);
-
-    let close_enabled = view.phase != SetupPhase::Busy;
-    let close_hov = close_enabled && is_hovered(&close_btn, view.mouse_logical);
-    canvas.fill_rrect(
-        close_btn.x,
-        close_btn.y,
-        close_btn.w,
-        close_btn.h,
-        6.0,
-        if close_hov { subtle_hover } else { subtle_btn },
-    );
-    let close_lbl = if matches!(view.phase, SetupPhase::Installed | SetupPhase::Uninstalled) {
-        "Close"
-    } else {
-        "Cancel"
-    };
-    let cw = canvas.measure_text(close_lbl, 11.8, false);
-    canvas.draw_text(
-        close_lbl,
-        close_btn.x + (close_btn.w - cw) * 0.5,
-        close_btn.y + 7.8,
-        11.8,
-        false,
-        if close_enabled { (226, 228, 234) } else { (120, 122, 128) },
-        1.0,
-    );
-    if close_enabled {
-        hits.push((close_btn, SetupAction::Close));
+    let pri = RectF::new(LOGICAL_W - pad - 96.0, btn_y, 96.0, btn_h);
+    let sec = RectF::new(pri.x - 8.0 - 80.0, btn_y, 80.0, btn_h);
+    if close_visible {
+        button(&mut canvas, &p, sec, close_label, BtnKind::Secondary, true, mouse);
+        hits.push((sec, SetupAction::Close));
     }
-
-    let (pri_lbl, pri_enabled, pri_action) = match view.page {
-        WizardPage::Compatibility => ("Next", view.compat.can_install, SetupAction::Next),
-        WizardPage::Policy => ("Next", view.policy_accepted, SetupAction::Next),
-        WizardPage::Options => (
-            if view.already_installed { "Update" } else { "Install" },
-            view.compat.can_install && view.policy_accepted,
-            SetupAction::InstallOrFinish,
-        ),
-        WizardPage::Progress => match view.phase {
-            SetupPhase::Busy => ("Working...", false, SetupAction::InstallOrFinish),
-            SetupPhase::Installed | SetupPhase::Uninstalled => {
-                ("Finish", true, SetupAction::InstallOrFinish)
-            }
-            SetupPhase::Error => ("Retry", true, SetupAction::InstallOrFinish),
-            SetupPhase::Ready => ("Install", true, SetupAction::InstallOrFinish),
-        },
-    };
-    let pri_hov = pri_enabled && is_hovered(&pri_btn, view.mouse_logical);
-    let pri_fill = if !pri_enabled {
-        view.accent.with_alpha(0.32)
-    } else if pri_hov {
-        ColorF::from_rgba8(
-            view.accent_rgb.0.saturating_add(14),
-            view.accent_rgb.1.saturating_add(14),
-            view.accent_rgb.2.saturating_add(14),
-            255,
-        )
-    } else {
-        view.accent
-    };
-    canvas.fill_rrect(pri_btn.x, pri_btn.y, pri_btn.w, pri_btn.h, 6.0, pri_fill);
-    let pw = canvas.measure_text(pri_lbl, 12.0, true);
-    canvas.draw_text(
-        pri_lbl,
-        pri_btn.x + (pri_btn.w - pw) * 0.5,
-        pri_btn.y + 7.6,
-        12.0,
-        true,
-        if pri_enabled { (18, 18, 20) } else { (90, 92, 98) },
-        1.0,
-    );
-    if pri_enabled {
-        hits.push((pri_btn, pri_action));
+    button(&mut canvas, &p, pri, primary.0, BtnKind::Primary, primary.1, mouse);
+    if primary.1 {
+        hits.push((pri, primary.2));
     }
 
     (hits, policy_box_out)
 }
 
-fn draw_checkbox_row(
-    canvas: &mut PaintCanvas,
-    view: &SetupViewState,
-    row: &RectF,
-    checked: bool,
-    disabled: bool,
-    label: &str,
-    card: ColorF,
-) {
-    let hov = !disabled && is_hovered(row, view.mouse_logical);
-    if hov {
-        canvas.fill_rrect(
-            row.x - 6.0,
-            row.y,
-            row.w + 12.0,
-            row.h,
-            6.0,
-            ColorF::from_rgba8(40, 40, 46, 255),
-        );
+unsafe fn apply_dwm(hwnd: HWND, light: bool) {
+    if hwnd.0.is_null() {
+        return;
     }
-
-    let bx = row.x + 2.0;
-    let by = row.y + 4.0;
-    let bs = 18.0;
-    if checked {
-        canvas.fill_rrect(
-            bx,
-            by,
-            bs,
-            bs,
-            4.5,
-            if disabled { view.accent.with_alpha(0.5) } else { view.accent },
-        );
-        canvas.stroke_path(
-            (bx + bs * 0.24, by + bs * 0.52),
-            false,
-            2.1,
-            ColorF::from_rgba8(18, 18, 20, 255),
-            |sink| unsafe {
-                sink.AddLine(D2D_POINT_2F { x: bx + bs * 0.44, y: by + bs * 0.72 });
-                sink.AddLine(D2D_POINT_2F { x: bx + bs * 0.78, y: by + bs * 0.30 });
-            },
-        );
-    } else {
-        canvas.fill_rrect(bx, by, bs, bs, 4.5, card);
-        canvas.stroke_rrect(
-            bx + 0.6,
-            by + 0.6,
-            bs - 1.2,
-            bs - 1.2,
-            4.5,
-            1.2,
-            ColorF::from_rgba8(126, 128, 136, 255),
-        );
-    }
-
-    canvas.draw_text(
-        label,
-        row.x + 28.0,
-        row.y + 4.8,
-        11.6,
-        false,
-        if disabled { (145, 145, 150) } else { (236, 238, 242) },
-        1.0,
+    let dark: i32 = if light { 0 } else { 1 };
+    let _ = DwmSetWindowAttribute(
+        hwnd,
+        DWMWA_USE_IMMERSIVE_DARK_MODE,
+        &dark as *const i32 as *const c_void,
+        size_of::<i32>() as u32,
+    );
+    let _ = DwmSetWindowAttribute(
+        hwnd,
+        DWMWINDOWATTRIBUTE(19),
+        &dark as *const i32 as *const c_void,
+        size_of::<i32>() as u32,
+    );
+    let corner = DWMWCP_ROUND;
+    let _ = DwmSetWindowAttribute(
+        hwnd,
+        DWMWA_WINDOW_CORNER_PREFERENCE,
+        &corner as *const _ as *const c_void,
+        size_of::<i32>() as u32,
     );
 }
 
@@ -1565,7 +1326,7 @@ fn main() {
         let Ok(hwnd) = CreateWindowExW(
             WS_EX_APPWINDOW,
             SETUP_CLASS_NAME,
-            w!("Nyxibel Setup — Windows 10 & 11"),
+            w!("Nyxibel Setup"),
             style,
             x,
             y,
@@ -1580,32 +1341,12 @@ fn main() {
             return;
         };
 
-        let dark: i32 = 1;
-        let _ = DwmSetWindowAttribute(
-            hwnd,
-            DWMWA_USE_IMMERSIVE_DARK_MODE,
-            &dark as *const i32 as *const c_void,
-            size_of::<i32>() as u32,
-        );
-        let _ = DwmSetWindowAttribute(
-            hwnd,
-            DWMWINDOWATTRIBUTE(19),
-            &dark as *const i32 as *const c_void,
-            size_of::<i32>() as u32,
-        );
-        let corner = DWMWCP_ROUND;
-        let _ = DwmSetWindowAttribute(
-            hwnd,
-            DWMWA_WINDOW_CORNER_PREFERENCE,
-            &corner as *const _ as *const c_void,
-            size_of::<i32>() as u32,
-        );
-
         let Ok(app) = SetupApp::new(hwnd, scale) else {
             let _ = DestroyWindow(hwnd);
             CoUninitialize();
             return;
         };
+        apply_dwm(hwnd, app.view.light);
         let icon_raw = app.icon.0 as isize;
         let ptr = Box::into_raw(Box::new(app));
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, ptr as isize);
@@ -1668,6 +1409,14 @@ unsafe extern "system" fn setup_wnd_proc(
             app.on_wheel(delta);
             LRESULT(0)
         }
+        WM_KEYDOWN => {
+            app.on_key(wparam.0 as u32);
+            LRESULT(0)
+        }
+        WM_SETTINGCHANGE => {
+            app.on_theme_change();
+            DefWindowProcW(hwnd, msg, wparam, lparam)
+        }
         WM_SETUP_DONE => {
             app.on_worker_done();
             LRESULT(0)
@@ -1692,26 +1441,6 @@ fn is_hovered(rect: &RectF, mouse: Option<(f32, f32)>) -> bool {
     mouse.is_some_and(|(mx, my)| rect.contains(mx, my))
 }
 
-fn read_win11_accent_rgb() -> Option<(u8, u8, u8)> {
-    unsafe {
-        let mut argb = 0u32;
-        let mut opaque = windows::Win32::Foundation::BOOL(0);
-        if DwmGetColorizationColor(&mut argb, &mut opaque).is_err() {
-            return None;
-        }
-        let r = ((argb >> 16) & 0xFF) as f32;
-        let g = ((argb >> 8) & 0xFF) as f32;
-        let b = (argb & 0xFF) as f32;
-        let luma = 0.299 * r + 0.587 * g + 0.114 * b;
-        let lift = if luma < 145.0 { 0.45 } else { 0.24 };
-        Some((
-            (r + (255.0 - r) * lift).clamp(110.0, 248.0) as u8,
-            (g + (255.0 - g) * lift).clamp(110.0, 248.0) as u8,
-            (b + (255.0 - b) * lift).clamp(110.0, 248.0) as u8,
-        ))
-    }
-}
-
 fn truncate_end(s: &str, max: usize) -> String {
     if s.chars().count() <= max {
         s.to_string()
@@ -1731,50 +1460,4 @@ fn truncate_middle(s: &str, max: usize) -> String {
     let left: String = chars[..keep].iter().collect();
     let right: String = chars[chars.len() - keep..].iter().collect();
     format!("{}...{}", left, right)
-}
-
-unsafe fn create_setup_icon(accent: (u8, u8, u8)) -> HICON {
-    let size = 32i32;
-    let mut pixels = vec![0u8; (size * size * 4) as usize];
-    let c = size as f32 * 0.5;
-    for y in 0..size {
-        for x in 0..size {
-            let fx = x as f32 + 0.5;
-            let fy = y as f32 + 0.5;
-            let d = ((fx - c).powi(2) + (fy - c).powi(2)).sqrt();
-            let idx = ((y * size + x) * 4) as usize;
-            if d <= 14.5 {
-                let aa = (14.5 - d).clamp(0.0, 1.0);
-                let mut r = 34u8;
-                let mut g = 34u8;
-                let mut b = 34u8;
-                let b1 = (fx - 10.0).abs() <= 1.6 && (fy - 16.0).abs() <= 4.5;
-                let b2 = (fx - 16.0).abs() <= 1.6 && (fy - 16.0).abs() <= 7.8;
-                let b3 = (fx - 22.0).abs() <= 1.6 && (fy - 16.0).abs() <= 5.5;
-                if b1 || b2 || b3 {
-                    r = accent.0;
-                    g = accent.1;
-                    b = accent.2;
-                }
-                pixels[idx] = b;
-                pixels[idx + 1] = g;
-                pixels[idx + 2] = r;
-                pixels[idx + 3] = (255.0 * aa) as u8;
-            }
-        }
-    }
-    let color_bmp = CreateBitmap(size, size, 1, 32, Some(pixels.as_ptr() as *const c_void));
-    let mask = vec![0u8; ((size * size) / 8) as usize];
-    let mask_bmp = CreateBitmap(size, size, 1, 1, Some(mask.as_ptr() as *const c_void));
-    let ii = ICONINFO {
-        fIcon: true.into(),
-        xHotspot: 0,
-        yHotspot: 0,
-        hbmMask: mask_bmp,
-        hbmColor: color_bmp,
-    };
-    let icon = CreateIconIndirect(&ii).unwrap_or_default();
-    let _ = DeleteObject(color_bmp);
-    let _ = DeleteObject(mask_bmp);
-    icon
 }

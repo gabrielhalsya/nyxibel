@@ -8,7 +8,7 @@ Source code and test results are always authoritative over notes in this file.
 ## 1. Project Overview
 
 - **Purpose:** Lightweight, 100% native Windows 10 & Windows 11 Apple-style top-edge **Notch System Control Center** with zero Administrator privileges and zero `cmd.exe` dependency.
-- **Language & Stack:** Rust (`edition = "2021"`, `v0.6.1`) + `windows = "0.58"` crate ONLY (zero third-party UI/font/audio crates).
+- **Language & Stack:** Rust (`edition = "2021"`, `v0.6.2`) + `windows = "0.58"` crate ONLY (zero third-party UI/font/audio crates).
 - **Graphics Pipeline:** 3-tier native GPU fallback:
   1. Hardware `Direct3D 11` (`FL 9_1..11_1`) + `DXGI` Flip Sequential + `DirectComposition` + `Direct2D` + `DirectWrite` (`WS_EX_NOREDIRECTIONBITMAP` + `SetWindowRgn` click-through + waitable VSync).
   2. Automatic `D3D_DRIVER_TYPE_WARP` SIMD fallback + `DXGI_ERROR_DEVICE_REMOVED` recovery.
@@ -47,6 +47,18 @@ Source code and test results are always authoritative over notes in this file.
 - [x] **Hardware compatibility detection** (independent per-tab adapter/hardware/permission states) — `Verified across live hardware (BT off, Wi-Fi Location denied, InternalPanel brightness, real battery) & unit tests (no battery, unsupported display, unsupported Wi-Fi security)`
 - [x] **Lazy loading & performance optimization** (collapsed mode runs zero Wi-Fi/BT/Hotspot/USB scans; event-driven `WM_POWERBROADCAST` & `WM_TIMECHANGE`; tab-scoped async workers with generation IDs) — `Implemented & verified via code audit + build`
 - [x] **Regression & unit testing** (`cargo test`, `--dump-state`, `--test-eq`, 10 preview PNGs) — `Completed (0 errors, 0 warnings, 9/9 unit tests passed)`
+
+---
+
+## 3b. v0.6.2 — Brand, Icons & Minimal Setup
+
+- **Logo:** forward-leaning "N" ribbon + detached cyan wing; geometry/rasterizer in `src/brand_math.rs` (pure std, shared by `build.rs`, app, setup). Light/dark palettes; SVGs in `assets/` (`<picture>` in README).
+- **Exe icon:** `build.rs` writes a multi-size (16–256) `RT_ICON`/`RT_GROUP_ICON` `.res`, linked via `rustc-link-arg-bins` into both binaries. Verified by extracting icon with System.Drawing.
+- **Installer:** `DisplayIcon` = `<exe>,0`; `SHChangeNotify(SHCNE_ASSOCCHANGED)` after install to refresh icon caches.
+- **Runtime icons:** tray follows `SystemUsesLightTheme`, window icon follows `AppsUseLightTheme`; updated live on `WM_SETTINGCHANGE` (`src/ui/window.rs`).
+- **Font:** `d2d.rs` follows the Windows message font (`SPI_GETNONCLIENTMETRICS`), preferring Segoe UI Variable Text on Win11 builds >= 22000, else Segoe UI.
+- **Setup UI (`src/bin/setup.rs`):** rewritten to 3 flat screens (Terms / Options / Done), 480x388, light/dark adaptive, no status badges or breadcrumbs. `--preview-png <dir>` renders both themes (`v7_setup_*`).
+- **Tests:** release build 0 errors/0 warnings; `cargo test --release --bin nyxibel` (debug test exes are blocked by Defender here). Not verified: live install on a clean PC, Start Menu icon cache refresh, high-contrast mode.
 
 ---
 

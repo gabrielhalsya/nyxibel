@@ -44,7 +44,7 @@ use windows::Win32::Graphics::Dxgi::{
     DXGI_USAGE_RENDER_TARGET_OUTPUT,
 };
 use windows::Win32::Graphics::Gdi::{
-    CreateBitmap, CreateCompatibleDC, CreateDIBSection, CreateRectRgn, DeleteDC, DeleteObject,
+    CreateCompatibleDC, CreateDIBSection, CreateRectRgn, DeleteDC, DeleteObject,
     GetDC, GetMonitorInfoW, MonitorFromPoint, MonitorFromWindow, ReleaseDC, SelectObject,
     SetWindowRgn, AC_SRC_ALPHA, AC_SRC_OVER, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, BLENDFUNCTION,
     DIB_RGB_COLORS, HBITMAP, HDC, HGDIOBJ, MONITORINFO, MONITOR_DEFAULTTONEAREST,
@@ -69,17 +69,19 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::Shell::{
     ShellExecuteW, Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE,
-    NOTIFYICONDATAW,
+    NOTIFYICONDATAW, NIM_MODIFY,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    AppendMenuW, CreateIconIndirect, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyIcon,
+    AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyIcon,
     DestroyMenu, DestroyWindow, DispatchMessageW, GetClassNameW, GetCursorPos, GetForegroundWindow,
     GetMessageW, GetSystemMetrics, GetWindowLongPtrW, GetWindowRect, IsZoomed, KillTimer,
     LoadCursorW, PostMessageW, PostQuitMessage, RegisterClassExW, RegisterWindowMessageW,
     SetCursor, SetForegroundWindow, SetTimer, SetWindowLongPtrW, SetWindowPos, ShowWindow,
     TrackPopupMenu, TranslateMessage, UpdateLayeredWindow, CS_DBLCLKS, CS_HREDRAW, CS_VREDRAW,
-    DEVICE_NOTIFY_WINDOW_HANDLE, GWLP_USERDATA, GWL_EXSTYLE, HICON, HTCLIENT, HTTRANSPARENT,
-    ICONINFO, IDC_ARROW, IDC_HAND, MF_CHECKED, MF_SEPARATOR, MF_STRING, MF_UNCHECKED, MSG,
+    DEVICE_NOTIFY_WINDOW_HANDLE, GWLP_USERDATA, GWL_EXSTYLE,
+    HICON, HTCLIENT, HTTRANSPARENT,
+    ICON_BIG, ICON_SMALL, SM_CXICON, SM_CXSMICON, WM_SETICON, WM_SETTINGCHANGE, SendMessageW,
+    IDC_ARROW, IDC_HAND, MF_CHECKED, MF_SEPARATOR, MF_STRING, MF_UNCHECKED, MSG,
     SM_CXSCREEN, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
     SW_SHOWNOACTIVATE, SW_SHOWNORMAL, TPM_BOTTOMALIGN, TPM_LEFTALIGN, TPM_RETURNCMD, ULW_ALPHA,
     WM_APP, WM_CHAR, WM_CLOSE, WM_DESTROY, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_HOTKEY, WM_KEYDOWN,
@@ -774,6 +776,9 @@ struct AppShell {
 
     // System tray
     tray_icon: HICON,
+    window_icon: HICON,
+    apps_light_theme: bool,
+    system_light_theme: bool,
     taskbar_created_msg: u32,
 }
 
@@ -837,7 +842,15 @@ impl AppShell {
             hotspot.is_on,
         );
 
-        let tray_icon = create_nyxibel_tray_icon();
+        let (apps_light_theme, system_light_theme) = super::d2d::query_windows_light_theme();
+        let tray_px = GetSystemMetrics(SM_CXSMICON).clamp(16, 64);
+        let win_px = GetSystemMetrics(SM_CXICON).clamp(32, 64);
+        let tray_icon = super::d2d::create_nyxibel_hicon(tray_px, system_light_theme, false);
+        let window_icon = super::d2d::create_nyxibel_hicon(win_px, apps_light_theme, true);
+        if !window_icon.0.is_null() {
+            SendMessageW(hwnd, WM_SETICON, WPARAM(ICON_SMALL as usize), LPARAM(window_icon.0 as isize));
+            SendMessageW(hwnd, WM_SETICON, WPARAM(ICON_BIG as usize), LPARAM(window_icon.0 as isize));
+        }
         let taskbar_created_msg = RegisterWindowMessageW(w!("TaskbarCreated"));
         let autostart_enabled = is_autostart_enabled();
         let vsync = VsyncPacer::new(hwnd, backend.waitable_handle());
@@ -928,6 +941,9 @@ impl AppShell {
             worker_tx,
             worker_rx,
             tray_icon,
+            window_icon,
+            apps_light_theme,
+            system_light_theme,
             taskbar_created_msg,
         };
 
@@ -2963,6 +2979,43 @@ impl AppShell {
         }
     }
 
+    fn on_system_theme_change(&mut self) {
+        let (apps_light, system_light) = super::d2d::query_windows_light_theme();
+        unsafe {
+            if system_light != self.system_light_theme {
+                self.system_light_theme = system_light;
+                let px = GetSystemMetrics(SM_CXSMICON).clamp(16, 64);
+                let next = super::d2d::create_nyxibel_hicon(px, system_light, false);
+                if !next.0.is_null() {
+                    let mut nid: NOTIFYICONDATAW = zeroed();
+                    nid.cbSize = size_of::<NOTIFYICONDATAW>() as u32;
+                    nid.hWnd = self.hwnd;
+                    nid.uID = 1;
+                    nid.uFlags = NIF_ICON;
+                    nid.hIcon = next;
+                    let _ = Shell_NotifyIconW(NIM_MODIFY, &nid);
+                    let old = std::mem::replace(&mut self.tray_icon, next);
+                    if !old.0.is_null() {
+                        let _ = DestroyIcon(old);
+                    }
+                }
+            }
+            if apps_light != self.apps_light_theme {
+                self.apps_light_theme = apps_light;
+                let px = GetSystemMetrics(SM_CXICON).clamp(32, 64);
+                let next = super::d2d::create_nyxibel_hicon(px, apps_light, true);
+                if !next.0.is_null() {
+                    SendMessageW(self.hwnd, WM_SETICON, WPARAM(ICON_SMALL as usize), LPARAM(next.0 as isize));
+                    SendMessageW(self.hwnd, WM_SETICON, WPARAM(ICON_BIG as usize), LPARAM(next.0 as isize));
+                    let old = std::mem::replace(&mut self.window_icon, next);
+                    if !old.0.is_null() {
+                        let _ = DestroyIcon(old);
+                    }
+                }
+            }
+        }
+    }
+
     fn show_context_menu(&mut self) {
         unsafe {
             let Ok(menu) = CreatePopupMenu() else { return };
@@ -3075,6 +3128,9 @@ impl Drop for AppShell {
             let _ = UnregisterHotKey(self.hwnd, HOTKEY_ID_TOGGLE);
             if !self.tray_icon.0.is_null() {
                 let _ = DestroyIcon(self.tray_icon);
+            }
+            if !self.window_icon.0.is_null() {
+                let _ = DestroyIcon(self.window_icon);
             }
         }
     }
@@ -3357,6 +3413,10 @@ unsafe extern "system" fn island_wnd_proc(
             }
             LRESULT(0)
         }
+        WM_SETTINGCHANGE => {
+            shell.on_system_theme_change();
+            DefWindowProcW(hwnd, msg, wparam, lparam)
+        }
         WM_DISPLAYCHANGE => {
             if shell.config.island_x.is_none() {
                 let (phys_w, _) = shell.renderer.physical_size();
@@ -3532,57 +3592,6 @@ fn open_windows_bt_quick_connect() {
         w!("ms-settings-connectabledevices:devicediscovery"),
         Some(w!("ms-settings:bluetooth")),
     );
-}
-
-unsafe fn create_nyxibel_tray_icon() -> HICON {
-    let size = 32i32;
-    let mut pixels = vec![0u8; (size * size * 4) as usize];
-    let center = (size as f32) * 0.5;
-    let outer_r = 14.5f32;
-
-    for y in 0..size {
-        for x in 0..size {
-            let fx = x as f32 + 0.5;
-            let fy = y as f32 + 0.5;
-            let dist = ((fx - center).powi(2) + (fy - center).powi(2)).sqrt();
-            let idx = ((y * size + x) * 4) as usize;
-            if dist <= outer_r {
-                let aa = (outer_r - dist).clamp(0.0, 1.0);
-                let mut b = 34u8;
-                let mut g = 34u8;
-                let mut r = 34u8;
-
-                let bar1 = (fx - 10.0).abs() <= 1.6 && (fy - 16.0).abs() <= 4.5;
-                let bar2 = (fx - 16.0).abs() <= 1.6 && (fy - 16.0).abs() <= 7.8;
-                let bar3 = (fx - 22.0).abs() <= 1.6 && (fy - 16.0).abs() <= 5.5;
-                if bar1 || bar2 || bar3 {
-                    r = 96;
-                    g = 205;
-                    b = 255;
-                }
-                pixels[idx] = b;
-                pixels[idx + 1] = g;
-                pixels[idx + 2] = r;
-                pixels[idx + 3] = (255.0 * aa) as u8;
-            }
-        }
-    }
-
-    let color_bmp = CreateBitmap(size, size, 1, 32, Some(pixels.as_ptr() as *const c_void));
-    let mask_bytes = vec![0u8; ((size * size) / 8) as usize];
-    let mask_bmp = CreateBitmap(size, size, 1, 1, Some(mask_bytes.as_ptr() as *const c_void));
-
-    let ii = ICONINFO {
-        fIcon: true.into(),
-        xHotspot: 0,
-        yHotspot: 0,
-        hbmMask: mask_bmp,
-        hbmColor: color_bmp,
-    };
-    let icon = CreateIconIndirect(&ii).unwrap_or_default();
-    let _ = DeleteObject(color_bmp);
-    let _ = DeleteObject(mask_bmp);
-    icon
 }
 
 #[cfg(test)]

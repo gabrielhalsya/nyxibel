@@ -1,4 +1,12 @@
-# Nyxibel (v0.6.0 Beta)
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/logo-dark.svg">
+    <source media="(prefers-color-scheme: light)" srcset="assets/logo-light.svg">
+    <img alt="Nyxibel" src="assets/logo-light.svg" width="360">
+  </picture>
+</p>
+
+# Nyxibel (v0.6.2 Beta)
 
 **Nyxibel** (*Nyx* + *Decibel*) is a fast, ultra-lightweight, **100% native Windows GPU** Apple-style top-edge **Notch System Control Center** for **Windows 10 & Windows 11**.
 
@@ -10,16 +18,15 @@ Built natively in Rust + Windows Direct2D/DirectComposition (**zero Electron, ze
 
 Regular Windows 10 & Windows 11 users do **not** need Rust or any developer tools. Download a ready-to-run build from the [**GitHub Releases**](https://github.com/gabrielhalsya/nyxibel/releases) page:
 
-### Option 1 — Windows Setup Wizard (Recommended)
+### Option 1 — Setup (Recommended)
 1. Download **`nyxibel-setup.exe`** from the latest Release.
-2. Double-click **`nyxibel-setup.exe`** to launch the 4-step **Nyxibel Setup Wizard**:
-   - **Step 1 — Compatibility Check:** Automatically verifies your Windows 10/11 build, GPU fallback tier, free disk space, and detected hardware.
-   - **Step 2 — Privacy Policy & MIT License:** Review and accept the offline privacy terms & open-source license.
-   - **Step 3 — Setup Options & Installed Files List:** Choose Start Menu shortcut, Desktop shortcut, Windows Startup (`HKCU`), and launch after install.
-   - **Step 4 — Install / Update:** Installs cleanly to `%LOCALAPPDATA%\Programs\Nyxibel` with **zero Admin / UAC prompt** and registers 1-click uninstall in **Windows Settings → Apps → Installed Apps**.
+2. Run it. The setup follows your Windows light or dark theme and system font, and has three screens:
+   - **Terms:** a quick system check, plus the MIT license and offline privacy terms to accept.
+   - **Options:** Start menu and Desktop shortcuts, start with Windows, launch when finished.
+   - **Done:** installs to `%LOCALAPPDATA%\Programs\Nyxibel` with **no admin rights or UAC prompt**. Uninstall from **Windows Settings → Apps → Installed Apps**.
 
 ### Option 2 — Portable ZIP (No Install Needed)
-1. Download **`nyxibel-v0.6.0-win64-portable.zip`** from the latest Release.
+1. Download **`nyxibel-v0.6.2-win64-portable.zip`** from the latest Release.
 2. Right-click the `.zip` → **Extract All...**
 3. Double-click **`nyxibel.exe`** to run immediately.
 

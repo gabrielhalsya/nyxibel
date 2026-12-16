@@ -28,7 +28,21 @@ use windows::Win32::Graphics::Imaging::{
     CLSID_WICImagingFactory, GUID_ContainerFormatPng, GUID_WICPixelFormat32bppPBGRA,
     IWICBitmapFrameEncode, IWICImagingFactory, WICBitmapCacheOnDemand, WICBitmapEncoderNoCache,
 };
+use windows::Win32::Graphics::Gdi::{CreateBitmap, DeleteObject};
 use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
+use windows::Win32::System::Registry::{
+    RegCloseKey, RegOpenKeyExW, RegQueryValueExW, HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE,
+    KEY_QUERY_VALUE, REG_VALUE_TYPE,
+};
+use windows::Win32::UI::WindowsAndMessaging::{
+    CreateIconIndirect, SystemParametersInfoW, HICON, ICONINFO, NONCLIENTMETRICSW,
+    SPI_GETNONCLIENTMETRICS, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
+};
+
+/// Shared brand geometry (also used by build.rs).
+pub mod brand_math {
+    include!("../brand_math.rs");
+}
 
 /// Lightweight floating-point RGBA color (`0.0..=1.0`) mapping directly to `D2D1_COLOR_F`.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -174,32 +188,179 @@ impl D2dContext {
     }
 }
 
-/// Picks `Segoe UI Variable Text` on Windows 11 and automatically falls back to `Segoe UI` on Windows 10.
+unsafe fn reg_read_sz_w(root: HKEY, sub: PCWSTR, name: PCWSTR) -> Option<String> {
+    let mut hkey = HKEY::default();
+    if RegOpenKeyExW(root, sub, 0, KEY_QUERY_VALUE, &mut hkey).is_err() {
+        return None;
+    }
+    let mut ty = REG_VALUE_TYPE::default();
+    let mut buf = [0u16; 64];
+    let mut bytes = (buf.len() * 2) as u32;
+    let ok = RegQueryValueExW(
+        hkey,
+        name,
+        None,
+        Some(&mut ty),
+        Some(buf.as_mut_ptr() as *mut u8),
+        Some(&mut bytes),
+    )
+    .is_ok();
+    let _ = RegCloseKey(hkey);
+    if !ok {
+        return None;
+    }
+    let end = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+    Some(String::from_utf16_lossy(&buf[..end]))
+}
+
+unsafe fn reg_read_dword_w(root: HKEY, sub: PCWSTR, name: PCWSTR) -> Option<u32> {
+    let mut hkey = HKEY::default();
+    if RegOpenKeyExW(root, sub, 0, KEY_QUERY_VALUE, &mut hkey).is_err() {
+        return None;
+    }
+    let mut ty = REG_VALUE_TYPE::default();
+    let mut val = 0u32;
+    let mut bytes = 4u32;
+    let ok = RegQueryValueExW(
+        hkey,
+        name,
+        None,
+        Some(&mut ty),
+        Some(&mut val as *mut u32 as *mut u8),
+        Some(&mut bytes),
+    )
+    .is_ok();
+    let _ = RegCloseKey(hkey);
+    if ok {
+        Some(val)
+    } else {
+        None
+    }
+}
+
+/// Returns `(apps_use_light_theme, system_uses_light_theme)`; defaults to dark when unset.
+pub fn query_windows_light_theme() -> (bool, bool) {
+    unsafe {
+        let sub = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize");
+        let apps = reg_read_dword_w(HKEY_CURRENT_USER, sub, w!("AppsUseLightTheme")).unwrap_or(0) != 0;
+        let sys = reg_read_dword_w(HKEY_CURRENT_USER, sub, w!("SystemUsesLightTheme")).unwrap_or(0) != 0;
+        (apps, sys)
+    }
+}
+
+unsafe fn font_exists(c: &IDWriteFontCollection, name_nul: &[u16]) -> bool {
+    let mut idx = 0u32;
+    let mut exists = BOOL(0);
+    c.FindFamilyName(PCWSTR(name_nul.as_ptr()), &mut idx, &mut exists).is_ok() && exists.as_bool()
+}
+
+/// Follows the active Windows UI font (Settings / personalised message font), preferring
+/// `Segoe UI Variable Text` on stock Windows 11 and `Segoe UI` on Windows 10.
 unsafe fn detect_windows_ui_font(dwrite: &IDWriteFactory) -> Vec<u16> {
+    let wide = |s: &str| -> Vec<u16> { s.encode_utf16().chain(std::iter::once(0)).collect() };
+
+    let mut face = String::new();
+    let mut ncm: NONCLIENTMETRICSW = std::mem::zeroed();
+    ncm.cbSize = std::mem::size_of::<NONCLIENTMETRICSW>() as u32;
+    if SystemParametersInfoW(
+        SPI_GETNONCLIENTMETRICS,
+        ncm.cbSize,
+        Some(&mut ncm as *mut NONCLIENTMETRICSW as *mut std::ffi::c_void),
+        SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+    )
+    .is_ok()
+    {
+        let name = ncm.lfMessageFont.lfFaceName;
+        let end = name.iter().position(|&c| c == 0).unwrap_or(name.len());
+        face = String::from_utf16_lossy(&name[..end]);
+    }
+
+    let build = reg_read_sz_w(
+        HKEY_LOCAL_MACHINE,
+        w!("SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion"),
+        w!("CurrentBuildNumber"),
+    )
+    .and_then(|s| s.trim().parse::<u32>().ok())
+    .unwrap_or(0);
+    let is_win11 = build >= 22000;
+
     let mut coll: Option<IDWriteFontCollection> = None;
     if dwrite.GetSystemFontCollection(&mut coll, false).is_ok() {
         if let Some(c) = coll {
-            for candidate in [
-                w!("Segoe UI Variable Text"),
-                w!("Segoe UI Variable Display"),
-                w!("Segoe UI"),
-            ] {
-                let mut idx = 0u32;
-                let mut exists = BOOL(0);
-                if c.FindFamilyName(candidate, &mut idx, &mut exists).is_ok() && exists.as_bool() {
-                    let mut len = 0usize;
-                    while *candidate.0.add(len) != 0 {
-                        len += 1;
-                    }
-                    let mut out = Vec::with_capacity(len + 1);
-                    out.extend_from_slice(std::slice::from_raw_parts(candidate.0, len));
-                    out.push(0);
-                    return out;
-                }
+            let custom = !face.is_empty() && !face.eq_ignore_ascii_case("Segoe UI");
+            if custom && font_exists(&c, &wide(&face)) {
+                return wide(&face);
+            }
+            if is_win11 && font_exists(&c, &wide("Segoe UI Variable Text")) {
+                return wide("Segoe UI Variable Text");
+            }
+            if !face.is_empty() && font_exists(&c, &wide(&face)) {
+                return wide(&face);
             }
         }
     }
-    "Segoe UI".encode_utf16().chain(std::iter::once(0)).collect()
+    wide("Segoe UI")
+}
+
+/// Builds an adaptive Nyxibel `HICON` (`with_tile` = app icon, otherwise frameless tray glyph).
+pub unsafe fn create_nyxibel_hicon(size: i32, light: bool, with_tile: bool) -> HICON {
+    let size = size.max(16);
+    let px = brand_math::sample_nyxibel_icon_rgba(size as u32, light, with_tile);
+    let color = CreateBitmap(size, size, 1, 32, Some(px.as_ptr() as *const std::ffi::c_void));
+    let mask_bytes = vec![0u8; ((size * size) / 8).max(1) as usize];
+    let mask = CreateBitmap(size, size, 1, 1, Some(mask_bytes.as_ptr() as *const std::ffi::c_void));
+    let ii = ICONINFO {
+        fIcon: true.into(),
+        xHotspot: 0,
+        yHotspot: 0,
+        hbmMask: mask,
+        hbmColor: color,
+    };
+    let icon = CreateIconIndirect(&ii).unwrap_or_default();
+    let _ = DeleteObject(color);
+    let _ = DeleteObject(mask);
+    icon
+}
+
+impl PaintCanvas<'_> {
+    /// Draws the Nyxibel mark as native vector geometry.
+    #[allow(dead_code)]
+    pub fn draw_nyxibel_mark(&self, x: f32, y: f32, size: f32, light: bool, with_tile: bool) {
+        use brand_math::*;
+        let (g0, gs) = if with_tile { GLYPH_TILE } else { GLYPH_BARE };
+        let rs = if with_tile { R_TILE } else { R_BARE };
+        let (ribbon_c, wing_c) = if with_tile {
+            let p = tile_palette(light);
+            if with_tile {
+                self.fill_rrect(x, y, size, size, size * 0.225, ColorF::from_rgba8(p.0 .0, p.0 .1, p.0 .2, 255));
+                self.stroke_rrect(
+                    x + 0.5,
+                    y + 0.5,
+                    size - 1.0,
+                    size - 1.0,
+                    size * 0.225,
+                    1.0,
+                    ColorF::from_rgba8(p.1 .0, p.1 .1, p.1 .2, 255),
+                );
+            }
+            (p.2, p.3)
+        } else {
+            bare_palette(light)
+        };
+        let map = |(u, v): (f32, f32)| (x + size * (g0 + u * gs), y + size * (g0 + v * gs));
+        let w = 2.0 * rs * gs * size;
+        let rc = ColorF::from_rgba8(ribbon_c.0, ribbon_c.1, ribbon_c.2, 255);
+        let wc = ColorF::from_rgba8(wing_c.0, wing_c.1, wing_c.2, 255);
+        let (a, b, c) = (map(RIBBON[0]), map(RIBBON[1]), map(RIBBON[2]));
+        self.stroke_path(a, false, w, rc, |sink| unsafe {
+            sink.AddLine(D2D_POINT_2F { x: b.0, y: b.1 });
+            sink.AddLine(D2D_POINT_2F { x: c.0, y: c.1 });
+        });
+        let (e, f) = (map(WING[0]), map(WING[1]));
+        self.stroke_path(e, false, w, wc, |sink| unsafe {
+            sink.AddLine(D2D_POINT_2F { x: f.0, y: f.1 });
+        });
+    }
 }
 
 /// Reusable per-target Direct2D brush & stroke style (zero per-draw COM allocations!).
@@ -649,4 +810,29 @@ where
             .map_err(|e| format!("WIC Encoder Commit failed: {}", e))?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::brand_math::sample_nyxibel_icon_rgba;
+
+    #[test]
+    fn adaptive_icon_has_transparent_corners_and_distinct_light_dark_palettes() {
+        let dark_tile = sample_nyxibel_icon_rgba(32, false, true);
+        let light_tile = sample_nyxibel_icon_rgba(32, true, true);
+        assert_eq!(dark_tile[3], 0);
+        assert_eq!(light_tile[3], 0);
+        let idx = (16 * 32 + 4) * 4;
+        assert_eq!(dark_tile[idx + 3], 255);
+        assert_eq!(light_tile[idx + 3], 255);
+        assert!(light_tile[idx] > dark_tile[idx]);
+
+        let dark_tray = sample_nyxibel_icon_rgba(32, false, false);
+        let light_tray = sample_nyxibel_icon_rgba(32, true, false);
+        assert_eq!(dark_tray[3], 0);
+        let blade_idx = (16 * 32 + 9) * 4;
+        assert!(dark_tray[blade_idx + 3] > 200);
+        assert!(light_tray[blade_idx + 3] > 200);
+        assert_ne!(dark_tray[blade_idx + 2], light_tray[blade_idx + 2]);
+    }
 }

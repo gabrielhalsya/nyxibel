@@ -12,7 +12,9 @@ use windows::Win32::System::Registry::{
     REG_DWORD, REG_EXPAND_SZ, REG_OPTION_NON_VOLATILE, REG_SZ, REG_VALUE_TYPE,
 };
 use windows::Win32::System::SystemInformation::GetLocalTime;
-use windows::Win32::UI::Shell::{IShellLinkW, ShellLink};
+use windows::Win32::UI::Shell::{
+    IShellLinkW, SHChangeNotify, ShellLink, SHCNE_ASSOCCHANGED, SHCNF_IDLIST,
+};
 use windows::Win32::UI::WindowsAndMessaging::{
     FindWindowW, PostMessageW, SendMessageTimeoutW, HWND_BROADCAST, SMTO_ABORTIFHUNG, WM_APP,
     WM_SETTINGCHANGE,
@@ -223,6 +225,11 @@ fn finalize_registration(
         let _ = crate::config::set_autostart_for_exe(enable, target_exe);
     }
 
+    // Refresh Explorer / Start Menu icon caches so the new logo shows immediately.
+    unsafe {
+        SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, None, None);
+    }
+
     Ok(())
 }
 
@@ -383,7 +390,8 @@ fn register_hkcu_uninstall(install_dir: &Path, exe_path: &Path, size_kb: u32) ->
             &install_dir.to_string_lossy(),
             REG_SZ,
         );
-        let _ = reg_set_string(hkey, w!("DisplayIcon"), &exe_path.to_string_lossy(), REG_SZ);
+        let icon_loc = format!("{},0", exe_path.display());
+        let _ = reg_set_string(hkey, w!("DisplayIcon"), &icon_loc, REG_SZ);
         let _ = reg_set_string(hkey, w!("UninstallString"), &uninstall_cmd, REG_SZ);
         let _ = reg_set_dword(hkey, w!("NoModify"), 1);
         let _ = reg_set_dword(hkey, w!("NoRepair"), 1);

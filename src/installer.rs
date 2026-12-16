@@ -4,7 +4,7 @@ use std::process::Command;
 use std::time::Duration;
 
 use windows::core::{w, Interface, PCWSTR};
-use windows::Win32::Foundation::{LPARAM, WPARAM};
+use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, WPARAM};
 use windows::Win32::System::Com::{CoCreateInstance, IPersistFile, CLSCTX_INPROC_SERVER};
 use windows::Win32::System::Registry::{
     RegCloseKey, RegCreateKeyExW, RegDeleteTreeW, RegDeleteValueW, RegOpenKeyExW, RegQueryValueExW,
@@ -12,12 +12,15 @@ use windows::Win32::System::Registry::{
     REG_DWORD, REG_EXPAND_SZ, REG_OPTION_NON_VOLATILE, REG_SZ, REG_VALUE_TYPE,
 };
 use windows::Win32::System::SystemInformation::GetLocalTime;
+use windows::Win32::System::Threading::{
+    OpenProcess, TerminateProcess, WaitForSingleObject, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE,
+};
 use windows::Win32::UI::Shell::{
     IShellLinkW, SHChangeNotify, ShellLink, SHCNE_ASSOCCHANGED, SHCNF_IDLIST,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    FindWindowW, PostMessageW, SendMessageTimeoutW, HWND_BROADCAST, SMTO_ABORTIFHUNG, WM_APP,
-    WM_SETTINGCHANGE,
+    FindWindowExW, FindWindowW, GetWindowThreadProcessId, PostMessageW, SendMessageTimeoutW,
+    HWND_BROADCAST, SMTO_ABORTIFHUNG, WM_APP, WM_SETTINGCHANGE,
 };
 
 pub const WINDOW_CLASS_NAME: PCWSTR = w!("NyxibelDynamicIslandWnd");
@@ -34,6 +37,75 @@ pub fn install_dir() -> Result<PathBuf, String> {
     Ok(PathBuf::from(base).join("Programs").join("Nyxibel"))
 }
 
+fn parse_semver_prefix(slice: &[u8]) -> Option<String> {
+    let mut len = 0usize;
+    let mut dots = 0usize;
+    while len < slice.len() && len < 24 {
+        let b = slice[len];
+        if b.is_ascii_digit() || b == b'.' || b == b'-' || b.is_ascii_alphabetic() {
+            if b == b'.' {
+                dots += 1;
+            }
+            len += 1;
+        } else {
+            break;
+        }
+    }
+    if len >= 5 && dots >= 2 && slice[0].is_ascii_digit() {
+        let s = String::from_utf8_lossy(&slice[..len]).trim_end_matches('.').to_string();
+        if s.split('.').count() >= 3 {
+            return Some(s);
+        }
+    }
+    None
+}
+
+/// Extracts the actual compiled version directly from a `nyxibel.exe` binary payload (`v0.5+` & `v0.6.2+`).
+pub fn extract_version_from_exe_bytes(bytes: &[u8]) -> Option<String> {
+    for marker in [
+        &b"NYXIBEL_VER="[..],
+        &b"=== NYXIBEL v"[..],
+        &b"Nyxibel v"[..],
+    ] {
+        let mlen = marker.len();
+        if bytes.len() <= mlen {
+            continue;
+        }
+        for i in 0..=(bytes.len() - mlen) {
+            if &bytes[i..i + mlen] == marker {
+                if let Some(ver) = parse_semver_prefix(&bytes[i + mlen..]) {
+                    return Some(ver);
+                }
+            }
+        }
+    }
+    None
+}
+
+#[allow(dead_code)]
+pub fn has_uninstall_reg_key() -> bool {
+    unsafe {
+        let mut hkey = HKEY::default();
+        if RegOpenKeyExW(HKEY_CURRENT_USER, UNINSTALL_SUBKEY, 0, KEY_QUERY_VALUE, &mut hkey).is_ok()
+        {
+            let _ = RegCloseKey(hkey);
+            true
+        } else {
+            false
+        }
+    }
+}
+
+#[allow(dead_code)]
+pub fn has_start_menu_shortcut() -> bool {
+    start_menu_shortcut_path().map(|p| p.exists()).unwrap_or(false)
+}
+
+#[allow(dead_code)]
+pub fn has_desktop_shortcut() -> bool {
+    desktop_shortcut_path().map(|p| p.exists()).unwrap_or(false)
+}
+
 #[allow(dead_code)]
 pub fn is_installed() -> bool {
     install_dir()
@@ -43,6 +115,14 @@ pub fn is_installed() -> bool {
 
 #[allow(dead_code)]
 pub fn installed_version() -> Option<String> {
+    if let Ok(dir) = install_dir() {
+        let exe = dir.join("nyxibel.exe");
+        if let Ok(bytes) = fs::read(&exe) {
+            if let Some(v) = extract_version_from_exe_bytes(&bytes) {
+                return Some(v);
+            }
+        }
+    }
     unsafe {
         let mut hkey = HKEY::default();
         if RegOpenKeyExW(HKEY_CURRENT_USER, UNINSTALL_SUBKEY, 0, KEY_QUERY_VALUE, &mut hkey)
@@ -72,24 +152,123 @@ fn start_menu_shortcut_path() -> Result<PathBuf, String> {
         .join("Nyxibel.lnk"))
 }
 
-/// Sends `WM_QUIT_INSTANCE` to any active Nyxibel island on this desktop and waits so the binary unlocks.
+fn removed_trash_exe_path() -> Option<PathBuf> {
+    let base = std::env::var_os("LOCALAPPDATA")?;
+    Some(PathBuf::from(base).join("Nyxibel").join(".nyxibel_removed.exe"))
+}
+
+fn cleanup_stale_artifacts(target_dir: &Path) {
+    let _ = fs::remove_file(target_dir.join("nyxibel.exe.old"));
+    let _ = fs::remove_file(target_dir.join("nyxibel.exe.tmp"));
+    if let Some(trash) = removed_trash_exe_path() {
+        let _ = fs::remove_file(trash);
+    }
+    let _ = fs::remove_file(std::env::temp_dir().join("nyxibel-uninst.exe"));
+}
+
+/// Sends `WM_QUIT_INSTANCE` to all running Nyxibel windows and waits on the OS kernel process handles
+/// until the processes have completely exited and released `nyxibel.exe`.
 pub fn stop_running_instances() {
     unsafe {
+        let self_pid = std::process::id();
+        let mut pids: Vec<u32> = Vec::new();
+        let mut prev = HWND::default();
+
+        for _ in 0..16 {
+            let Ok(hwnd) = FindWindowExW(HWND::default(), prev, WINDOW_CLASS_NAME, PCWSTR::null())
+            else {
+                break;
+            };
+            if hwnd.0.is_null() {
+                break;
+            }
+            let mut pid = 0u32;
+            GetWindowThreadProcessId(hwnd, Some(&mut pid));
+            if pid != 0 && pid != self_pid && !pids.contains(&pid) {
+                pids.push(pid);
+            }
+            let _ = PostMessageW(hwnd, WM_QUIT_INSTANCE, WPARAM(0), LPARAM(0));
+            prev = hwnd;
+        }
+
         if let Ok(hwnd) = FindWindowW(WINDOW_CLASS_NAME, None) {
             if !hwnd.0.is_null() {
+                let mut pid = 0u32;
+                GetWindowThreadProcessId(hwnd, Some(&mut pid));
+                if pid != 0 && pid != self_pid && !pids.contains(&pid) {
+                    pids.push(pid);
+                }
                 let _ = PostMessageW(hwnd, WM_QUIT_INSTANCE, WPARAM(0), LPARAM(0));
             }
         }
-        for _ in 0..20 {
-            let island_open = FindWindowW(WINDOW_CLASS_NAME, None)
+
+        for pid in pids {
+            if let Ok(hproc) = OpenProcess(PROCESS_SYNCHRONIZE | PROCESS_TERMINATE, false, pid) {
+                let wait = WaitForSingleObject(hproc, 1800);
+                if wait.0 != 0 {
+                    let _ = TerminateProcess(hproc, 0);
+                    let _ = WaitForSingleObject(hproc, 600);
+                }
+                let _ = CloseHandle(hproc);
+            }
+        }
+
+        for _ in 0..15 {
+            let still_open = FindWindowW(WINDOW_CLASS_NAME, None)
                 .map(|h| !h.0.is_null())
                 .unwrap_or(false);
-            if !island_open {
+            if !still_open {
                 break;
             }
-            std::thread::sleep(Duration::from_millis(80));
+            std::thread::sleep(Duration::from_millis(60));
         }
     }
+}
+
+/// Atomically writes and swaps `target_exe` on NTFS even if Explorer or Defender holds an icon/read handle.
+fn write_exe_atomic(target_dir: &Path, target_exe: &Path, exe_bytes: &[u8]) -> Result<(), String> {
+    cleanup_stale_artifacts(target_dir);
+
+    let tmp_exe = target_dir.join("nyxibel.exe.tmp");
+    let old_exe = target_dir.join("nyxibel.exe.old");
+
+    fs::write(&tmp_exe, exe_bytes)
+        .map_err(|e| format!("Failed staging {}: {}", tmp_exe.display(), e))?;
+
+    let mut last_err = None;
+    for _ in 0..12 {
+        if target_exe.exists() && fs::remove_file(target_exe).is_err() {
+            let _ = fs::remove_file(&old_exe);
+            let _ = fs::rename(target_exe, &old_exe);
+        }
+        match fs::rename(&tmp_exe, target_exe) {
+            Ok(()) => {
+                last_err = None;
+                break;
+            }
+            Err(e) => {
+                last_err = Some(e);
+                std::thread::sleep(Duration::from_millis(120));
+            }
+        }
+    }
+
+    if let Some(e) = last_err {
+        // Final direct copy fallback if rename across filter driver failed
+        fs::copy(&tmp_exe, target_exe).map_err(|ce| {
+            let _ = fs::remove_file(&tmp_exe);
+            format!(
+                "Failed replacing {} (rename: {}, copy: {})",
+                target_exe.display(),
+                e,
+                ce
+            )
+        })?;
+        let _ = fs::remove_file(&tmp_exe);
+    }
+
+    let _ = fs::remove_file(&old_exe);
+    Ok(())
 }
 
 /// Installs or updates Nyxibel from an embedded binary payload (used by `nyxibel-setup.exe` GUI installer).
@@ -102,6 +281,16 @@ pub fn install_payload_bytes(
     enable_autostart: bool,
     launch_after: bool,
 ) -> Result<PathBuf, String> {
+    let expected_ver = env!("CARGO_PKG_VERSION");
+    if let Some(payload_ver) = extract_version_from_exe_bytes(exe_bytes) {
+        if payload_ver != expected_ver {
+            return Err(format!(
+                "Embedded payload version mismatch (payload v{}, setup v{}). Rebuild nyxibel before nyxibel-setup.",
+                payload_ver, expected_ver
+            ));
+        }
+    }
+
     stop_running_instances();
 
     let target_dir = install_dir()?;
@@ -110,27 +299,7 @@ pub fn install_payload_bytes(
     fs::create_dir_all(&target_dir)
         .map_err(|e| format!("Failed to create {}: {}", target_dir.display(), e))?;
 
-    // Retry briefly in case the OS is still releasing the file lock after graceful exit
-    let mut last_err = None;
-    for _ in 0..10 {
-        match fs::write(&target_exe, exe_bytes) {
-            Ok(()) => {
-                last_err = None;
-                break;
-            }
-            Err(e) => {
-                last_err = Some(e);
-                std::thread::sleep(Duration::from_millis(120));
-            }
-        }
-    }
-    if let Some(e) = last_err {
-        return Err(format!(
-            "Failed writing {} (close any running Nyxibel first): {}",
-            target_exe.display(),
-            e
-        ));
-    }
+    write_exe_atomic(&target_dir, &target_exe, exe_bytes)?;
 
     finalize_registration(
         &target_dir,
@@ -139,6 +308,14 @@ pub fn install_payload_bytes(
         Some(create_desktop),
         Some(enable_autostart),
     )?;
+
+    let verified_ver = installed_version().unwrap_or_default();
+    if verified_ver != expected_ver {
+        return Err(format!(
+            "Post-install version verification failed (expected v{}, found v{}).",
+            expected_ver, verified_ver
+        ));
+    }
 
     if launch_after {
         let _ = Command::new(&target_exe).spawn();
@@ -269,21 +446,31 @@ pub fn uninstall_user_level() -> Result<(), String> {
         .is_some_and(|cur| canonical_eq(cur, &target_exe));
 
     if running_from_installed {
-        // Pure Win32 self-cleanup via temporary helper exe (zero cmd.exe / zero PowerShell)
-        if let Some(cur) = current_exe {
-            let temp_helper = std::env::temp_dir().join("nyxibel-uninst.exe");
-            if fs::copy(&cur, &temp_helper).is_ok() {
-                let _ = Command::new(&temp_helper).arg("--finish-uninstall").spawn();
+        // Rename the running binary out of Programs\Nyxibel on the same NTFS volume so Programs\Nyxibel
+        // can be removed synchronously without spawning an unsigned `%TEMP%` helper blocked by AppLocker!
+        let _ = fs::remove_file(target_dir.join("nyxibel.exe.old"));
+        let _ = fs::remove_file(target_dir.join("nyxibel.exe.tmp"));
+        if let Some(trash) = removed_trash_exe_path() {
+            if let Some(parent) = trash.parent() {
+                let _ = fs::create_dir_all(parent);
             }
+            let _ = fs::remove_file(&trash);
+            let _ = fs::rename(&target_exe, &trash);
         }
+        let _ = fs::remove_dir(&target_dir);
     } else if target_dir.exists() {
-        for _ in 0..10 {
+        cleanup_stale_artifacts(&target_dir);
+        for _ in 0..12 {
             if !target_exe.exists() || fs::remove_file(&target_exe).is_ok() {
                 break;
             }
             std::thread::sleep(Duration::from_millis(100));
         }
         let _ = fs::remove_dir(&target_dir);
+    }
+
+    unsafe {
+        SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, None, None);
     }
 
     Ok(())
@@ -519,4 +706,24 @@ unsafe fn reg_set_dword(hkey: HKEY, name: PCWSTR, val: u32) -> Result<(), String
 
 fn to_wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::extract_version_from_exe_bytes;
+
+    #[test]
+    fn extracts_modern_and_legacy_embedded_binary_versions() {
+        let modern = b"\0\0NYXIBEL_VER=0.6.2\0trailing";
+        assert_eq!(
+            extract_version_from_exe_bytes(modern).as_deref(),
+            Some("0.6.2")
+        );
+
+        let legacy = b"header === NYXIBEL v0.6.0 SYSTEM SNAPSHOT === footer";
+        assert_eq!(
+            extract_version_from_exe_bytes(legacy).as_deref(),
+            Some("0.6.0")
+        );
+    }
 }

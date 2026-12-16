@@ -140,6 +140,7 @@ struct SystemCompatReport {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum WizardPage {
+    Manage,
     Terms,
     Options,
     Progress,
@@ -158,6 +159,8 @@ enum SetupPhase {
 enum SetupAction {
     Back,
     Next,
+    QuickUpdate,
+    OpenModifyOptions,
     ToggleAcceptPolicy,
     ToggleStartMenu,
     ToggleDesktopShortcut,
@@ -264,6 +267,7 @@ enum WorkerDone {
 struct SetupViewState {
     light: bool,
     already_installed: bool,
+    was_update: bool,
     installed_ver: Option<String>,
     install_path_display: String,
     compat: SystemCompatReport,
@@ -297,23 +301,43 @@ impl SetupApp {
         let (light, _) = d2d::query_windows_light_theme();
 
         let already_installed = installer::is_installed();
-        let installed_ver = installer::installed_version();
+        let installed_ver = if already_installed {
+            installer::installed_version()
+        } else {
+            None
+        };
+        let has_reg = installer::has_uninstall_reg_key();
         let install_path_display = installer::install_dir()
             .map(|p| p.to_string_lossy().to_string())
             .unwrap_or_else(|_| String::from(r"%LOCALAPPDATA%\Programs\Nyxibel"));
 
         let compat = probe_system_compatibility(&install_path_display);
 
-        let opt_autostart = if already_installed {
-            config::is_autostart_enabled()
-        } else {
-            true
-        };
+        let (init_page, policy_accepted, opt_start_menu, opt_desktop, opt_autostart) =
+            if already_installed {
+                (
+                    WizardPage::Manage,
+                    true,
+                    if has_reg {
+                        installer::has_start_menu_shortcut()
+                    } else {
+                        true
+                    },
+                    installer::has_desktop_shortcut(),
+                    if has_reg {
+                        config::is_autostart_enabled()
+                    } else {
+                        true
+                    },
+                )
+            } else {
+                (WizardPage::Terms, false, true, false, true)
+            };
 
         let status_text = if !compat.can_install {
             String::from("This PC does not meet the minimum requirements.")
         } else if already_installed {
-            String::from("An existing installation was found and will be updated.")
+            String::from("Existing installation detected.")
         } else {
             String::from("Ready to install.")
         };
@@ -330,14 +354,15 @@ impl SetupApp {
             view: SetupViewState {
                 light,
                 already_installed,
+                was_update: already_installed,
                 installed_ver,
                 install_path_display,
                 compat,
-                page: WizardPage::Terms,
-                policy_accepted: false,
+                page: init_page,
+                policy_accepted,
                 policy_scroll: 0,
-                opt_start_menu: true,
-                opt_desktop: false,
+                opt_start_menu,
+                opt_desktop,
                 opt_autostart,
                 opt_launch_after: true,
                 phase: SetupPhase::Ready,
@@ -452,15 +477,33 @@ impl SetupApp {
         let _ = std::fs::create_dir_all(dir);
         for (light, tag) in [(true, "light"), (false, "dark")] {
             self.view.light = light;
+            self.view.already_installed = true;
+            self.view.was_update = true;
+            self.view.installed_ver = Some(String::from("0.6.1"));
             self.view.policy_accepted = true;
             self.view.phase = SetupPhase::Ready;
+            self.view.page = WizardPage::Manage;
+            self.save_preview_png(&dir.join(format!("v7_setup_{tag}_manage.png")));
+
+            self.view.already_installed = false;
+            self.view.was_update = false;
+            self.view.installed_ver = None;
             self.view.page = WizardPage::Terms;
             self.save_preview_png(&dir.join(format!("v7_setup_{tag}_terms.png")));
+
+            self.view.already_installed = true;
+            self.view.was_update = true;
+            self.view.installed_ver = Some(String::from("0.6.1"));
             self.view.page = WizardPage::Options;
             self.save_preview_png(&dir.join(format!("v7_setup_{tag}_options.png")));
+
             self.view.page = WizardPage::Progress;
+            self.view.installed_ver = Some(String::from(env!("CARGO_PKG_VERSION")));
             self.view.phase = SetupPhase::Installed;
-            self.view.status_text = String::from("Installed. Nyxibel is now running.");
+            self.view.status_text = format!(
+                "Updated to v{}. Nyxibel is now running.",
+                env!("CARGO_PKG_VERSION")
+            );
             self.save_preview_png(&dir.join(format!("v7_setup_{tag}_done.png")));
         }
     }
@@ -519,6 +562,44 @@ impl SetupApp {
         }
     }
 
+    fn start_install_worker(&mut self) {
+        if !self.view.compat.can_install || !self.view.policy_accepted {
+            return;
+        }
+        self.view.was_update = self.view.already_installed;
+        self.view.page = WizardPage::Progress;
+        self.view.phase = SetupPhase::Busy;
+        self.view.status_text = if self.view.was_update {
+            format!("Updating Nyxibel to v{}…", env!("CARGO_PKG_VERSION"))
+        } else {
+            String::from("Copying files and registering Nyxibel…")
+        };
+        self.invalidate();
+
+        let sm = self.view.opt_start_menu;
+        let desk = self.view.opt_desktop;
+        let auto = self.view.opt_autostart;
+        let launch = self.view.opt_launch_after;
+        let tx = self.tx.clone();
+        let hwnd_raw = self.hwnd.0 as isize;
+        thread::spawn(move || {
+            unsafe {
+                let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+            }
+            let res = installer::install_payload_bytes(PAYLOAD_EXE, sm, desk, auto, launch);
+            unsafe { CoUninitialize() };
+            let _ = tx.send(WorkerDone::Installed(res));
+            unsafe {
+                let _ = PostMessageW(
+                    HWND(hwnd_raw as *mut c_void),
+                    WM_SETUP_DONE,
+                    WPARAM(0),
+                    LPARAM(0),
+                );
+            }
+        });
+    }
+
     fn on_click(&mut self, px: i32, py: i32) {
         let lx = px as f32 / self.scale;
         let ly = py as f32 / self.scale;
@@ -529,10 +610,20 @@ impl SetupApp {
         match action {
             SetupAction::Back => {
                 self.view.page = match self.view.page {
-                    WizardPage::Options => WizardPage::Terms,
+                    WizardPage::Options => {
+                        if self.view.already_installed {
+                            WizardPage::Manage
+                        } else {
+                            WizardPage::Terms
+                        }
+                    }
                     WizardPage::Progress if self.view.phase == SetupPhase::Error => {
                         self.view.phase = SetupPhase::Ready;
-                        WizardPage::Options
+                        if self.view.already_installed {
+                            WizardPage::Manage
+                        } else {
+                            WizardPage::Options
+                        }
                     }
                     other => other,
                 };
@@ -546,6 +637,15 @@ impl SetupApp {
                     self.view.page = WizardPage::Options;
                 }
                 self.invalidate();
+            }
+            SetupAction::OpenModifyOptions => {
+                self.view.policy_accepted = true;
+                self.view.page = WizardPage::Options;
+                self.invalidate();
+            }
+            SetupAction::QuickUpdate => {
+                self.view.policy_accepted = true;
+                self.start_install_worker();
             }
             SetupAction::ToggleAcceptPolicy => {
                 self.view.policy_accepted = !self.view.policy_accepted;
@@ -577,36 +677,7 @@ impl SetupApp {
                     }
                     return;
                 }
-                if !self.view.compat.can_install || !self.view.policy_accepted {
-                    return;
-                }
-                self.view.page = WizardPage::Progress;
-                self.view.phase = SetupPhase::Busy;
-                self.view.status_text = String::from("Copying files and registering Nyxibel…");
-                self.invalidate();
-
-                let sm = self.view.opt_start_menu;
-                let desk = self.view.opt_desktop;
-                let auto = self.view.opt_autostart;
-                let launch = self.view.opt_launch_after;
-                let tx = self.tx.clone();
-                let hwnd_raw = self.hwnd.0 as isize;
-                thread::spawn(move || {
-                    unsafe {
-                        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
-                    }
-                    let res = installer::install_payload_bytes(PAYLOAD_EXE, sm, desk, auto, launch);
-                    unsafe { CoUninitialize() };
-                    let _ = tx.send(WorkerDone::Installed(res));
-                    unsafe {
-                        let _ = PostMessageW(
-                            HWND(hwnd_raw as *mut c_void),
-                            WM_SETUP_DONE,
-                            WPARAM(0),
-                            LPARAM(0),
-                        );
-                    }
-                });
+                self.start_install_worker();
             }
             SetupAction::Uninstall => {
                 self.view.page = WizardPage::Progress;
@@ -636,13 +707,20 @@ impl SetupApp {
         while let Ok(evt) = self.rx.try_recv() {
             match evt {
                 WorkerDone::Installed(Ok(_)) => {
+                    let ver = installer::installed_version()
+                        .unwrap_or_else(|| String::from(env!("CARGO_PKG_VERSION")));
                     self.view.already_installed = true;
-                    self.view.installed_ver = Some(String::from(env!("CARGO_PKG_VERSION")));
+                    self.view.installed_ver = Some(ver.clone());
                     self.view.phase = SetupPhase::Installed;
-                    self.view.status_text = if self.view.opt_launch_after {
-                        String::from("Installed. Nyxibel is now running.")
+                    let prefix = if self.view.was_update {
+                        format!("Updated to v{}.", ver)
                     } else {
-                        String::from("Installed. Find Nyxibel in the Start menu.")
+                        format!("Installed v{}.", ver)
+                    };
+                    self.view.status_text = if self.view.opt_launch_after {
+                        format!("{} Nyxibel is now running.", prefix)
+                    } else {
+                        format!("{} Find Nyxibel in the Start menu.", prefix)
                     };
                 }
                 WorkerDone::Installed(Err(e)) => {
@@ -1000,6 +1078,39 @@ fn checkbox(canvas: &mut PaintCanvas, p: &Pal, row: &RectF, checked: bool, label
     canvas.draw_text(label, row.x + 26.0, row.y + 4.0, 11.4, false, p.text, 1.0);
 }
 
+fn action_card(
+    canvas: &mut PaintCanvas,
+    p: &Pal,
+    r: RectF,
+    title: &str,
+    detail: &str,
+    title_col: Rgb,
+    accent_chevron: bool,
+    mouse: Option<(f32, f32)>,
+) {
+    let hov = is_hovered(&r, mouse);
+    canvas.fill_rrect(r.x, r.y, r.w, r.h, 6.0, col(if hov { p.sec_hover } else { p.surface }));
+    canvas.stroke_rrect(
+        r.x + 0.5,
+        r.y + 0.5,
+        r.w - 1.0,
+        r.h - 1.0,
+        6.0,
+        1.0,
+        col(p.border),
+    );
+    canvas.draw_text(title, r.x + 14.0, r.y + 8.0, 11.6, true, title_col, 1.0);
+    canvas.draw_text(detail, r.x + 14.0, r.y + 27.0, 10.2, false, p.subtext, 1.0);
+
+    let cx = r.x + r.w - 18.0;
+    let cy = r.y + r.h * 0.5;
+    let chev_col = if accent_chevron { p.accent } else { p.muted };
+    canvas.stroke_path((cx - 2.5, cy - 4.5), false, 1.5, col(chev_col), |sink| unsafe {
+        sink.AddLine(D2D_POINT_2F { x: cx + 2.0, y: cy });
+        sink.AddLine(D2D_POINT_2F { x: cx - 2.5, y: cy + 4.5 });
+    });
+}
+
 fn render_setup_scene(
     view: &SetupViewState,
     ctx: &mut D2dContext,
@@ -1042,9 +1153,84 @@ fn render_setup_scene(
     let mut left: Option<(&str, SetupAction, BtnKind)> = None;
     let close_label;
     let mut close_visible = true;
+    let mut primary_visible = true;
     let primary: (&str, bool, SetupAction);
 
     match view.page {
+        WizardPage::Manage => {
+            let cur_ver = env!("CARGO_PKG_VERSION");
+            let inst_ver = view.installed_ver.as_deref().unwrap_or("previous");
+            let is_upgrade = view.installed_ver.as_deref() != Some(cur_ver);
+
+            let heading = if is_upgrade {
+                format!("Update Nyxibel to v{}", cur_ver)
+            } else {
+                format!("Manage Nyxibel v{}", cur_ver)
+            };
+            let sub = if is_upgrade {
+                format!(
+                    "Installed: v{}  ·  Your settings and equalizer presets are kept.",
+                    inst_ver
+                )
+            } else {
+                String::from("Modify shortcuts and startup preferences, reinstall, or uninstall.")
+            };
+            canvas.draw_text(&heading, pad, 78.0, 14.5, true, p.text, 1.0);
+            canvas.draw_text(&sub, pad, 101.0, 10.8, false, p.subtext, 1.0);
+
+            let (upd_title, upd_sub) = if is_upgrade {
+                (
+                    format!("Update to v{}", cur_ver),
+                    format!("Upgrade from v{} now and keep your current options", inst_ver),
+                )
+            } else {
+                (
+                    String::from("Reinstall / Repair"),
+                    format!("Refresh v{} files, shortcuts and icon cache", cur_ver),
+                )
+            };
+
+            let r1 = RectF::new(pad, 132.0, inner_w, 50.0);
+            let r2 = RectF::new(pad, 192.0, inner_w, 50.0);
+            let r3 = RectF::new(pad, 252.0, inner_w, 50.0);
+
+            action_card(&mut canvas, &p, r1, &upd_title, &upd_sub, p.text, is_upgrade, mouse);
+            action_card(
+                &mut canvas,
+                &p,
+                r2,
+                "Modify Options",
+                "Change Start menu shortcut, Desktop shortcut, or Windows startup",
+                p.text,
+                false,
+                mouse,
+            );
+            action_card(
+                &mut canvas,
+                &p,
+                r3,
+                "Uninstall Nyxibel",
+                "Stop Nyxibel and remove files, shortcuts, and registry entries",
+                p.danger,
+                false,
+                mouse,
+            );
+
+            if view.compat.can_install {
+                hits.push((r1, SetupAction::QuickUpdate));
+                hits.push((r2, SetupAction::OpenModifyOptions));
+            }
+            hits.push((r3, SetupAction::Uninstall));
+
+            close_visible = false;
+            primary_visible = false;
+            close_label = "Cancel";
+            primary = ("Cancel", true, SetupAction::Close);
+            let cancel_r = RectF::new(LOGICAL_W - pad - 86.0, 341.0, 86.0, 32.0);
+            button(&mut canvas, &p, cancel_r, "Cancel", BtnKind::Secondary, true, mouse);
+            hits.push((cancel_r, SetupAction::Close));
+        }
+
         WizardPage::Terms => {
             let fail = view
                 .compat
@@ -1144,17 +1330,29 @@ fn render_setup_scene(
 
             left = Some(("Back", SetupAction::Back, BtnKind::Secondary));
             close_label = "Cancel";
+            let opt_cta = if !view.already_installed {
+                "Install"
+            } else if view.installed_ver.as_deref() != Some(env!("CARGO_PKG_VERSION")) {
+                "Update"
+            } else {
+                "Apply"
+            };
             primary = (
-                if view.already_installed { "Update" } else { "Install" },
+                opt_cta,
                 view.compat.can_install && view.policy_accepted,
                 SetupAction::InstallOrFinish,
             );
         }
 
         WizardPage::Progress => {
+            let inst_heading = if view.was_update {
+                format!("Updated to Nyxibel v{}", env!("CARGO_PKG_VERSION"))
+            } else {
+                format!("Nyxibel v{} is installed", env!("CARGO_PKG_VERSION"))
+            };
             let heading = match view.phase {
                 SetupPhase::Busy => "Working…",
-                SetupPhase::Installed => "Nyxibel is installed",
+                SetupPhase::Installed => inst_heading.as_str(),
                 SetupPhase::Uninstalled => "Nyxibel was removed",
                 SetupPhase::Error => "Something went wrong",
                 SetupPhase::Ready => "Ready",
@@ -1226,9 +1424,11 @@ fn render_setup_scene(
         button(&mut canvas, &p, sec, close_label, BtnKind::Secondary, true, mouse);
         hits.push((sec, SetupAction::Close));
     }
-    button(&mut canvas, &p, pri, primary.0, BtnKind::Primary, primary.1, mouse);
-    if primary.1 {
-        hits.push((pri, primary.2));
+    if primary_visible {
+        button(&mut canvas, &p, pri, primary.0, BtnKind::Primary, primary.1, mouse);
+        if primary.1 {
+            hits.push((pri, primary.2));
+        }
     }
 
     (hits, policy_box_out)

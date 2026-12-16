@@ -54,10 +54,10 @@ Source code and test results are always authoritative over notes in this file.
 
 - **Logo:** forward-leaning "N" ribbon + detached cyan wing; geometry/rasterizer in `src/brand_math.rs` (pure std, shared by `build.rs`, app, setup). Light/dark palettes; SVGs in `assets/` (`<picture>` in README).
 - **Exe icon:** `build.rs` writes a multi-size (16–256) `RT_ICON`/`RT_GROUP_ICON` `.res`, linked via `rustc-link-arg-bins` into both binaries. Verified by extracting icon with System.Drawing.
-- **Installer:** `DisplayIcon` = `<exe>,0`; `SHChangeNotify(SHCNE_ASSOCCHANGED)` after install to refresh icon caches.
+- **Installer (`src/installer.rs`, `src/main.rs`):** `DisplayIcon` = `<exe>,0`; `SHChangeNotify(SHCNE_ASSOCCHANGED)` after install/uninstall; `NYXIBEL_VER=` embedded marker + legacy binary version reader (`installed_version()` reads actual `nyxibel.exe` on disk first); `stop_running_instances()` waits on OS kernel process handles (`OpenProcess` + `WaitForSingleObject` + `TerminateProcess` fallback); atomic NTFS `.tmp`/`.old` swap in `install_payload_bytes()` with post-install version verification; `%TEMP%`-free NTFS self-rename uninstall (avoids AppLocker `%TEMP%` blocks).
 - **Runtime icons:** tray follows `SystemUsesLightTheme`, window icon follows `AppsUseLightTheme`; updated live on `WM_SETTINGCHANGE` (`src/ui/window.rs`).
 - **Font:** `d2d.rs` follows the Windows message font (`SPI_GETNONCLIENTMETRICS`), preferring Segoe UI Variable Text on Win11 builds >= 22000, else Segoe UI.
-- **Setup UI (`src/bin/setup.rs`):** rewritten to 3 flat screens (Terms / Options / Done), 480x388, light/dark adaptive, no status badges or breadcrumbs. `--preview-png <dir>` renders both themes (`v7_setup_*`).
+- **Setup UI (`src/bin/setup.rs`):** minimalist 480x388 light/dark adaptive dialog — opens directly on **Maintenance Mode** (`Update to vX.Y.Z` / `Reinstall`, `Modify Options`, `Uninstall Nyxibel`) when already installed, or `Terms -> Options -> Done` on fresh install. `--preview-png <dir>` renders both themes (`v7_setup_*`).
 - **Tests:** release build 0 errors/0 warnings; `cargo test --release --bin nyxibel` (debug test exes are blocked by Defender here). Not verified: live install on a clean PC, Start Menu icon cache refresh, high-contrast mode.
 
 ---

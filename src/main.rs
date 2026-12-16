@@ -32,7 +32,12 @@ use crate::ui::renderer::{IslandRenderer, RenderState};
 use crate::ui::window::{run_app, WINDOW_CLASS_NAME, WM_TOGGLE_FROM_SECOND_INSTANCE};
 use crate::ui::{ActiveTab, IslandStage, TextFieldFocus};
 
+#[used]
+static NYXIBEL_VERSION_MARKER: &[u8] =
+    concat!("NYXIBEL_VER=", env!("CARGO_PKG_VERSION"), "\0").as_bytes();
+
 fn main() {
+    std::hint::black_box(NYXIBEL_VERSION_MARKER);
     let args: Vec<String> = std::env::args().skip(1).collect();
 
     if args.iter().any(|a| a == "--eq-tone-child") {
